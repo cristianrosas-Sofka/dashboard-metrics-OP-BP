@@ -65,6 +65,26 @@ const getInitials = (name: string) => {
   return name.split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase();
 };
 
+// NUEVA FUNCIÓN: Extraer el rol base (elimina seniority del texto para agrupar)
+const getBaseRole = (rolStr: any) => {
+  if (!rolStr) return 'Sin Rol';
+  // Busca y elimina palabras clave de seniority (ignorando mayúsculas/minúsculas)
+  let clean = String(rolStr).replace(/\b(jr\.?|junior|ssr\.?|semi[\s-]?senior|sr\.?|senior|mid|middle)\b/gi, '');
+  // Limpia guiones, paréntesis y espacios sobrantes que hayan quedado (Ej: "QA - " -> "QA")
+  clean = clean.replace(/[\-\(\)]/g, ' ').replace(/\s+/g, ' ').trim();
+  return clean || 'Sin Rol';
+};
+
+const analizarObservacionIngreso = (obs: any) => {
+  if (!obs) return false;
+  const text = String(obs).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+  
+  const keywordMatch = /(ingreso el|ingreso en|nuevo ingreso|fecha de ingreso|por ingreso|dias porque ingreso|ingresa el|ingreso a|ingreso \d)/.test(text);
+  const ingresoDiasMatch = text.includes('ingreso') && (text.includes('dias') || text.includes('proporcional'));
+  
+  return keywordMatch || ingresoDiasMatch;
+};
+
 const getQuarter = (periodo: string) => {
   if (!periodo) return 'Otro';
   const p = String(periodo).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
@@ -103,6 +123,47 @@ const getQuarter = (periodo: string) => {
   if (/^1[0-2]$/.test(p)) return 'Q4';
 
   return 'Otro';
+};
+
+// NUEVA FUNCIÓN: Formateador de Fechas a Palabras (Ej: "01/02/2026" -> "Febrero 2026")
+const formatPeriodLabel = (periodo: string) => {
+  if (!periodo) return 'Desconocido';
+  const p = String(periodo).trim();
+  const meses = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+
+  // Caso: DD/MM/YYYY o DD-MM-YYYY
+  let match = p.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+  if (match) {
+    let m = parseInt(match[2], 10);
+    let y = parseInt(match[3], 10);
+    if (y < 100) y += 2000;
+    if (m >= 1 && m <= 12) return `${meses[m - 1]} ${y}`;
+  }
+
+  // Caso: YYYY-MM-DD o YYYY/MM/DD
+  match = p.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+  if (match) {
+    let y = parseInt(match[1], 10);
+    let m = parseInt(match[2], 10);
+    if (m >= 1 && m <= 12) return `${meses[m - 1]} ${y}`;
+  }
+
+  // Caso: MM/YYYY o YYYY-MM
+  match = p.match(/^(\d{1,2})[\/\-](\d{4})$/);
+  if (match) {
+    let m = parseInt(match[1], 10);
+    let y = parseInt(match[2], 10);
+    if (m >= 1 && m <= 12) return `${meses[m - 1]} ${y}`;
+  }
+  match = p.match(/^(\d{4})[\/\-](\d{1,2})$/);
+  if (match) {
+    let y = parseInt(match[1], 10);
+    let m = parseInt(match[2], 10);
+    if (m >= 1 && m <= 12) return `${meses[m - 1]} ${y}`;
+  }
+
+  // Si no cuadra con fechas numéricas, devolver la cadena capitalizada
+  return p.charAt(0).toUpperCase() + p.slice(1);
 };
 
 // ==========================================
@@ -155,7 +216,7 @@ export default function Index() {
       let maxMatches = 0;
       let rawHeaders: string[] = [];
 
-      const keywords = ['nombre', 'rol', 'perfil', 'seniority', 'coe', 'centro', 'ingreso', 'margen', 'valor', 'tarifa', 'horas', 'tipo', 'mes', 'periodo', 'asignacion', 'asignadas', 'motivo', 'ajuste'];
+      const keywords = ['nombre', 'rol', 'perfil', 'seniority', 'coe', 'centro', 'ingreso', 'margen', 'valor', 'tarifa', 'horas', 'tipo', 'mes', 'periodo', 'asignacion', 'asignadas', 'motivo', 'ajuste', 'observacion', 'comentario', 'nota'];
 
       const scanLimit = Math.min(lines.length, 20);
       for (let i = 0; i < scanLimit; i++) {
@@ -188,6 +249,7 @@ export default function Index() {
         if (norm.includes('horas') && norm.includes('reconocid')) return 'horasReconocidas'; 
         if (norm.includes('tipo') && (norm.includes('reconocimiento') || norm.includes('novedad'))) return 'tipoNoReconocimiento'; 
         if (norm.includes('motivo') && norm.includes('ajuste')) return 'motivoAjuste'; 
+        if (norm.includes('observacion') || norm.includes('comentario') || norm.includes('nota')) return 'observacion'; 
         if (norm === 'mes' || norm.includes('periodo')) return 'periodo'; 
         if (norm.includes('asignacion') || norm.includes('tipo asignacion')) return 'tipoAsignacion'; 
         return h; 
@@ -257,7 +319,7 @@ export default function Index() {
   
   // Opciones para los filtros
   const uniqueCOEs = [...new Set(appData.map(d => d.coe).filter(Boolean))].sort();
-  const uniqueRoles = [...new Set(appData.map(d => d.rol).filter(Boolean))].sort();
+  const uniqueRoles = [...new Set(appData.map(d => getBaseRole(d.rol)).filter(Boolean))].sort();
   const uniqueSeniorities = [...new Set(appData.map(d => d.seniority).filter(Boolean))].sort();
 
   // Filtrado por Período Mensual (Para el resto del dashboard)
@@ -267,7 +329,7 @@ export default function Index() {
 
   const applyFilters = (data: any[]) => data.filter(d => {
     if (filterCoe !== 'Todos' && d.coe !== filterCoe) return false;
-    if (filterRol !== 'Todos' && d.rol !== filterRol) return false;
+    if (filterRol !== 'Todos' && getBaseRole(d.rol) !== filterRol) return false;
     if (filterSeniority !== 'Todos' && d.seniority !== filterSeniority) return false;
     if (searchQuery && !String(d.nombre).toLowerCase().includes(searchQuery.toLowerCase())) return false;
     return true;
@@ -339,7 +401,6 @@ export default function Index() {
     return hasExactNumericMonth || hasTextMonth;
   };
 
-  // Personal Activo Global (NO afectado por el filtro Q, calculado autónomamente sobre el mes en curso)
   const globalPersonalActivo = useMemo(() => {
     const facturablesCurrentMonth = appData.filter(d => 
       isCurrentMonth(d.periodo) && 
@@ -354,29 +415,12 @@ export default function Index() {
   const mesEnCurso = new Intl.DateTimeFormat('es-ES', { month: 'long' }).format(now);
   const labelMesEnCurso = mesEnCurso.charAt(0).toUpperCase() + mesEnCurso.slice(1);
 
-  // Gráficas Pestaña 1
-  const coeDistribution = useMemo(() => {
-    const dist: any = {};
-    const seen = new Set();
-    facturablesCurrent.forEach(d => { 
-      const coe = d.coe || 'Sin COE';
-      const key = `${coe}-${d.nombre}`; 
-      if (!seen.has(key)) { seen.add(key); dist[coe] = (dist[coe] || 0) + 1; }
-    });
-    return Object.keys(dist).map(key => ({ name: key, value: dist[key] }));
-  }, [facturablesCurrent]);
 
-  const seniorityDistribution = useMemo(() => {
-    const dist: any = {};
-    const seen = new Set();
-    facturablesCurrent.forEach(d => { 
-      const sen = d.seniority || 'Sin Seniority';
-      const key = `${sen}-${d.nombre}`; 
-      if (!seen.has(key)) { seen.add(key); dist[sen] = (dist[sen] || 0) + 1; }
-    });
-    return Object.keys(dist).map(key => ({ name: key, value: dist[key] }));
-  }, [facturablesCurrent]);
+  // =========================================================
+  // GRÁFICAS Y CONSOLIDACIÓN PESTAÑA 1 (ESTADO DEL PERSONAL)
+  // =========================================================
 
+  // Histórico de Evolución (Línea)
   const historyData = useMemo(() => {
     const history: any = {};
     appData.forEach(d => {
@@ -395,15 +439,86 @@ export default function Index() {
     })).sort((a, b) => a.periodo.localeCompare(b.periodo));
   }, [appData, filterCoe, filterRol, filterSeniority]);
 
+  // Histórico de Nuevos Ingresos (Barras)
+  const newHiresHistoryData = useMemo(() => {
+    const history: any[] = [];
+    const sortedPeriods = [...periodosDisponibles].sort((a, b) => a.localeCompare(b));
+    let previousNames = new Set<string>();
+
+    sortedPeriods.forEach(period => {
+      if(isInvalidPeriod(period)) return;
+
+      // Obtener datos del mes evaluado y filtrarlo por condiciones
+      const periodData = appData.filter(d => d.periodo === period && d.tipoAsignacion && d.tipoAsignacion.toString().toUpperCase().includes('FACTURABLE') && esPersonaValidaParaHeadcount(d));
+      const filteredPeriodData = periodData.filter(d => {
+        if (filterCoe !== 'Todos' && d.coe !== filterCoe) return false;
+        if (filterRol !== 'Todos' && d.rol !== filterRol) return false;
+        if (filterSeniority !== 'Todos' && d.seniority !== filterSeniority) return false;
+        return true;
+      });
+
+      const uniqueCurrentNames = Array.from(new Map(filteredPeriodData.map(item => [item.nombre, item])).values());
+      let newHiresCount = 0;
+
+      uniqueCurrentNames.forEach(c => {
+        if (analizarObservacionIngreso(c.observacion)) {
+          newHiresCount++;
+        } else if (previousNames.size > 0 && !previousNames.has(c.nombre)) {
+          newHiresCount++;
+        }
+      });
+
+      previousNames = new Set(filteredPeriodData.map(d => d.nombre));
+      history.push({ periodo: period, nuevosIngresos: newHiresCount });
+    });
+
+    return history;
+  }, [appData, periodosDisponibles, filterCoe, filterRol, filterSeniority]);
+
+  // Donas (COE, Seniority y la nueva de ROL)
+  const coeDistribution = useMemo(() => {
+    const dist: any = {};
+    const seen = new Set();
+    facturablesCurrent.forEach(d => { 
+      const coe = d.coe || 'Sin COE';
+      const key = `${coe}-${d.nombre}`; 
+      if (!seen.has(key)) { seen.add(key); dist[coe] = (dist[coe] || 0) + 1; }
+    });
+    return Object.keys(dist).map(key => ({ name: key, value: dist[key] })).sort((a, b) => b.value - a.value);
+  }, [facturablesCurrent]);
+
+  const seniorityDistribution = useMemo(() => {
+    const dist: any = {};
+    const seen = new Set();
+    facturablesCurrent.forEach(d => { 
+      const sen = d.seniority || 'Sin Seniority';
+      const key = `${sen}-${d.nombre}`; 
+      if (!seen.has(key)) { seen.add(key); dist[sen] = (dist[sen] || 0) + 1; }
+    });
+    return Object.keys(dist).map(key => ({ name: key, value: dist[key] })).sort((a, b) => b.value - a.value);
+  }, [facturablesCurrent]);
+
+  const roleDistribution = useMemo(() => {
+    const dist: any = {};
+    const seen = new Set();
+    facturablesCurrent.forEach(d => {
+      const baseRol = getBaseRole(d.rol);
+      const key = `${baseRol}-${d.nombre}`;
+      if (!seen.has(key)) { seen.add(key); dist[baseRol] = (dist[baseRol] || 0) + 1; }
+    });
+    return Object.keys(dist).map(key => ({ name: key, value: dist[key] })).sort((a, b) => b.value - a.value);
+  }, [facturablesCurrent]);
+
+
   // Gráficas Pestaña 2
   const margenPorRol = useMemo(() => {
     const roles: any = {};
     const facturablesConMargen = facturablesCurrent.filter(d => d.margen !== null && typeof d.margen === 'number' && !isNaN(d.margen));
     facturablesConMargen.forEach(d => {
-      const rol = d.rol || 'Sin Rol';
-      if (!roles[rol]) roles[rol] = { sum: 0, count: 0 };
-      roles[rol].sum += d.margen;
-      roles[rol].count += 1;
+      const baseRol = getBaseRole(d.rol);
+      if (!roles[baseRol]) roles[baseRol] = { sum: 0, count: 0 };
+      roles[baseRol].sum += d.margen;
+      roles[baseRol].count += 1;
     });
     return Object.keys(roles).map(key => ({ name: key, Margen: Math.round(roles[key].sum / roles[key].count) }));
   }, [facturablesCurrent]);
@@ -423,22 +538,48 @@ export default function Index() {
   const top5Márgenes = [...personasConsolidadas].sort((a, b) => b.margen - a.margen).slice(0, 5);
   const bottom5Márgenes = [...personasConsolidadas].sort((a, b) => a.margen - b.margen).slice(0, 5);
 
-  // Insights Pestaña 3
+  // --- CONSOLIDACIÓN PARA TABLAS (Evitar personas duplicadas por mes) ---
+  const uniqueFacturablesCurrent = Array.from(new Map(facturablesCurrent.map(item => [item.nombre, item])).values());
+  const facturablesPrevListNames = new Set(previousDataRaw.filter(d => d.tipoAsignacion && d.tipoAsignacion.toString().toUpperCase().includes('FACTURABLE') && esPersonaValidaParaHeadcount(d)).map(p => p.nombre));
+  
+  const nuevosIngresos = uniqueFacturablesCurrent.filter(c => {
+    if (analizarObservacionIngreso(c.observacion)) return true;
+    if (previousDataRaw.length === 0) return false;
+    return !facturablesPrevListNames.has(c.nombre);
+  });
+
+  const proyectadosList = Array.from(new Map(currentData.filter(isProyectado).map(item => [item.nombre, item])).values());
+
+  // Consolidar los Costos no reconocidos (Agrupando a la misma persona si tiene varios registros)
+  const costosNoReconocidosConsolidados = useMemo(() => {
+    const map = new Map();
+    currentData.forEach(d => {
+      const costo = calcularCostoNoReconocido(d);
+      if (costo > 0) {
+        if (map.has(d.nombre)) {
+          const existing = map.get(d.nombre);
+          existing.costoTotalPerdido += costo;
+          if (!existing.tiposAgrupados.includes(d.tipoNoReconocimiento)) {
+            existing.tiposAgrupados += ` / ${d.tipoNoReconocimiento}`;
+          }
+        } else {
+          map.set(d.nombre, { ...d, costoTotalPerdido: costo, tiposAgrupados: d.tipoNoReconocimiento });
+        }
+      }
+    });
+    return Array.from(map.values());
+  }, [currentData]);
+
+  // Insights Pestaña 3 (Mapeando sobre los consolidados)
   const insights = useMemo(() => {
     if (!previousPeriod) return [{ type: 'info', text: 'Esperando más datos históricos para generar comparativas.' }];
-    const arr = [];
-    const conNovedades = currentData.filter(c => calcularCostoNoReconocido(c) > 0);
-    conNovedades.forEach(n => {
-      const perdida = calcularCostoNoReconocido(n);
-      arr.push({ type: 'negative', text: `Impacto en ingresos de ${n.nombre} por ${n.tipoNoReconocimiento} (${formatCurrency(perdida)} no reconocidos).` });
+    const arr: any[] = [];
+    costosNoReconocidosConsolidados.forEach((n: any) => {
+      arr.push({ type: 'negative', text: `Impacto en ingresos de ${n.nombre} por ${n.tiposAgrupados} (${formatCurrency(n.costoTotalPerdido)} no reconocidos).` });
     });
     if (arr.length === 0) arr.push({ type: 'positive', text: `Operación estable: sin novedades fuertes de no reconocimiento este periodo.` });
     return arr;
-  }, [currentData, previousPeriod]);
-
-  const proyectadosList = currentData.filter(isProyectado);
-  const facturablesPrevList = previousDataRaw.filter(d => d.tipoAsignacion && d.tipoAsignacion.toString().toUpperCase().includes('FACTURABLE') && esPersonaValidaParaHeadcount(d));
-  const nuevosIngresos = facturablesCurrent.filter(c => !facturablesPrevList.find(p => p.nombre === c.nombre));
+  }, [costosNoReconocidosConsolidados, previousPeriod]);
 
   // Mini-Componentes para tarjetas
   const CustomKpiCard = ({ title, value, icon: Icon, trend, trendText, trendType }: any) => (
@@ -590,7 +731,7 @@ export default function Index() {
                    onChange={(e) => setSelectedPeriod(e.target.value)}
                  >
                    {periodosDisponibles.map(p => (
-                     <option key={p} value={p}>Mes Seleccionado: {p}</option>
+                     <option key={p} value={p}>{formatPeriodLabel(p)}</option>
                    ))}
                  </select>
                </div>
@@ -602,11 +743,11 @@ export default function Index() {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
             <CustomKpiCard 
               title="Valor Real USD (Mensual)" value={formatCurrency(totalIngresos)} icon={DollarSign}
-              trend={`${Math.abs(diffIngresosPorcentaje).toFixed(1)}%`} trendType={diffIngresos >= 0 ? 'up' : 'down'} trendText={`vs ${previousPeriod || 'mes anterior'}`}
+              trend={`${Math.abs(diffIngresosPorcentaje).toFixed(1)}%`} trendType={diffIngresos >= 0 ? 'up' : 'down'} trendText={`vs ${previousPeriod ? formatPeriodLabel(previousPeriod) : 'mes anterior'}`}
             />
             <CustomKpiCard 
               title="Margen Promedio (Mensual)" value={`${margenPromedio.toFixed(1)}%`} icon={TrendingUp}
-              trend={`${Math.abs(diffMargen).toFixed(1)}%`} trendType={diffMargen >= 0 ? 'up' : 'down'} trendText={`vs ${previousPeriod || 'mes anterior'}`}
+              trend={`${Math.abs(diffMargen).toFixed(1)}%`} trendType={diffMargen >= 0 ? 'up' : 'down'} trendText={`vs ${previousPeriod ? formatPeriodLabel(previousPeriod) : 'mes anterior'}`}
             />
             <CustomKpiCard 
               title="Costo No Reconocido" value={formatCurrency(totalCostoNoReconocido)} icon={TrendingDown}
@@ -679,29 +820,55 @@ export default function Index() {
 
           {/* TAB 1: ESTADO DEL PERSONAL */}
           <TabsContent value="people" className="space-y-6">
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            
+            {/* BLOQUE 1: TENDENCIAS (Line Chart + Bar Chart) */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               
-              {/* Histórico Evolución */}
-              <div className="bg-card p-6 rounded-xl border shadow-sm lg:col-span-1">
+              {/* Evolución Headcount (Más espacio visual) */}
+              <div className="bg-card p-6 rounded-xl border shadow-sm">
                 <div className="mb-6">
                   <h3 className="text-base font-bold text-foreground">Evolución Headcount</h3>
-                  <p className="text-xs text-muted-foreground mt-1">Personas facturables por mes</p>
+                  <p className="text-xs text-muted-foreground mt-1">Personas facturables confirmadas por periodo</p>
                 </div>
-                <div className="h-[220px]">
+                <div className="h-[280px]">
                   <ResponsiveContainer width="100%" height="100%">
                     <LineChart data={historyData} margin={{ top: 5, right: 10, bottom: 5, left: -20 }}>
                       <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0"/>
-                      <XAxis dataKey="periodo" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} dy={10} />
+                      <XAxis dataKey="periodo" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} dy={10} tickFormatter={(tick) => formatPeriodLabel(tick)} />
                       <YAxis axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} />
-                      <RechartsTooltip contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }} />
+                      <RechartsTooltip labelFormatter={(label) => formatPeriodLabel(label as string)} contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }} />
                       <Line type="monotone" dataKey="perfiles" stroke="#3B82F6" strokeWidth={3} dot={{ r: 4, strokeWidth: 2, fill: '#fff' }} activeDot={{ r: 6 }} name="Facturables" />
                     </LineChart>
                   </ResponsiveContainer>
                 </div>
               </div>
 
+              {/* Nuevos Ingresos por Mes (Nuevo BarChart) */}
+              <div className="bg-card p-6 rounded-xl border shadow-sm">
+                <div className="mb-6">
+                  <h3 className="text-base font-bold text-foreground">Ingresos por Mes</h3>
+                  <p className="text-xs text-muted-foreground mt-1">Nuevas incorporaciones confirmadas (histórico)</p>
+                </div>
+                <div className="h-[280px]">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={newHiresHistoryData} margin={{ top: 5, right: 10, bottom: 5, left: -20 }}>
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                      <XAxis dataKey="periodo" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} dy={10} tickFormatter={(tick) => formatPeriodLabel(tick)} />
+                      <YAxis axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} />
+                      <RechartsTooltip labelFormatter={(label) => formatPeriodLabel(label as string)} contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }} cursor={{fill: '#F1F5F9'}} />
+                      <Bar dataKey="nuevosIngresos" fill="#10b981" radius={[4, 4, 0, 0]} maxBarSize={40} name="Nuevos Ingresos" />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+
+            </div>
+
+            {/* BLOQUE 2: DISTRIBUCIONES (Las 3 Donas) */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+              
               {/* Distribución COE */}
-              <div className="bg-card p-6 rounded-xl border shadow-sm flex flex-col lg:col-span-1">
+              <div className="bg-card p-6 rounded-xl border shadow-sm flex flex-col">
                 <h3 className="text-base font-bold text-foreground mb-2">Distribución por COE</h3>
                 <div className="flex-1 min-h-[180px] relative">
                   {coeDistribution.length > 0 ? (
@@ -734,7 +901,7 @@ export default function Index() {
               </div>
 
               {/* Distribución Seniority */}
-              <div className="bg-card p-6 rounded-xl border shadow-sm flex flex-col lg:col-span-1">
+              <div className="bg-card p-6 rounded-xl border shadow-sm flex flex-col">
                 <h3 className="text-base font-bold text-foreground mb-2">Distribución Seniority</h3>
                 <div className="flex-1 min-h-[180px] relative">
                   {seniorityDistribution.length > 0 ? (
@@ -765,15 +932,49 @@ export default function Index() {
                   ))}
                 </div>
               </div>
+
+              {/* Nueva Dona: Distribución por Rol */}
+              <div className="bg-card p-6 rounded-xl border shadow-sm flex flex-col">
+                <h3 className="text-base font-bold text-foreground mb-2">Distribución por Rol</h3>
+                <div className="flex-1 min-h-[180px] relative">
+                  {roleDistribution.length > 0 ? (
+                    <>
+                      <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                        <span className="text-2xl font-bold text-foreground">{roleDistribution.reduce((a, b: any) => a + b.value, 0)}</span>
+                      </div>
+                      <ResponsiveContainer width="100%" height="100%">
+                        <PieChart>
+                          <Pie data={roleDistribution} innerRadius={55} outerRadius={75} paddingAngle={2} dataKey="value" stroke="none">
+                            {roleDistribution.map((entry, index) => <Cell key={`cell-${index}`} fill={COLORS[(index + 1) % COLORS.length]} />)}
+                          </Pie>
+                          <RechartsTooltip contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0' }}/>
+                        </PieChart>
+                      </ResponsiveContainer>
+                    </>
+                  ) : (<div className="flex items-center justify-center h-full text-sm text-muted-foreground">Sin datos</div>)}
+                </div>
+                <div className="grid grid-cols-2 gap-2 mt-2 max-h-[100px] overflow-y-auto pr-1">
+                  {roleDistribution.map((entry: any, idx) => (
+                    <div key={idx} className="flex items-center justify-between text-xs bg-secondary/20 p-1.5 rounded-md">
+                      <div className="flex items-center gap-1.5 overflow-hidden">
+                        <div className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: COLORS[(idx + 1) % COLORS.length] }}></div>
+                        <span className="text-muted-foreground truncate" title={entry.name}>{entry.name}</span>
+                      </div>
+                      <span className="font-bold text-foreground ml-1">{entry.value}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
             </div>
 
-            {/* Fila Inferior: Nuevos Ingresos y Proyectados */}
+            {/* BLOQUE 3: LISTADOS (Nuevos Ingresos y Proyectados) */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               
               <div className="bg-card rounded-xl border shadow-sm overflow-hidden flex flex-col max-h-[300px]">
                 <div className="px-6 py-4 border-b flex items-center justify-between bg-blue-50/30">
                   <h3 className="text-sm font-bold flex items-center gap-2 text-blue-700">
-                    <UserPlus className="w-4 h-4" /> Nuevos Ingresos (vs mes anterior)
+                    <UserPlus className="w-4 h-4" /> Detalle Nuevos Ingresos ({formatPeriodLabel(selectedPeriod)})
                   </h3>
                   <span className="bg-blue-100 text-blue-700 text-xs font-bold px-2 py-0.5 rounded-full">{nuevosIngresos.length}</span>
                 </div>
@@ -782,12 +983,19 @@ export default function Index() {
                     <tbody className="divide-y">
                       {nuevosIngresos.map((p, i) => (
                         <tr key={i} className="hover:bg-muted/30">
-                          <td className="px-6 py-3 font-semibold text-foreground">{p.nombre}</td>
+                          <td className="px-6 py-3 font-semibold text-foreground">
+                            {p.nombre}
+                            {analizarObservacionIngreso(p.observacion) && (
+                              <p className="text-[10px] text-muted-foreground font-normal mt-0.5 truncate max-w-[250px]" title={p.observacion}>
+                                Obs: {p.observacion}
+                              </p>
+                            )}
+                          </td>
                           <td className="px-6 py-3 text-muted-foreground text-xs">{p.rol}</td>
                           <td className="px-6 py-3 text-right"><span className="px-2 py-1 bg-secondary rounded text-xs">{p.coe}</span></td>
                         </tr>
                       ))}
-                      {nuevosIngresos.length === 0 && <tr><td colSpan={3} className="px-6 py-4 text-center text-muted-foreground">No hay ingresos nuevos registrados.</td></tr>}
+                      {nuevosIngresos.length === 0 && <tr><td colSpan={3} className="px-6 py-4 text-center text-muted-foreground">No hay ingresos nuevos registrados en {formatPeriodLabel(selectedPeriod)}.</td></tr>}
                     </tbody>
                   </table>
                 </div>
@@ -922,7 +1130,7 @@ export default function Index() {
                 <AlertCircle className="w-5 h-5 text-primary" /> Motor de Variaciones (Insights)
               </h3>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {insights.map((insight, idx) => (
+                {insights.map((insight: any, idx) => (
                   <div key={idx} className={`flex items-start gap-3 p-4 rounded-xl border ${
                     insight.type === 'positive' ? 'bg-emerald-50 border-emerald-100 text-emerald-800' :
                     insight.type === 'negative' ? 'bg-rose-50 border-rose-100 text-rose-800' :
@@ -943,7 +1151,7 @@ export default function Index() {
             <div className="bg-card rounded-xl border shadow-sm overflow-hidden">
                <div className="px-6 py-5 border-b bg-muted/20">
                   <h3 className="text-base font-bold text-foreground">Detalle de Costos No Reconocidos</h3>
-                  <p className="text-xs text-muted-foreground mt-1">Recursos con afectaciones en facturación por vacaciones, incapacidades, etc.</p>
+                  <p className="text-xs text-muted-foreground mt-1">Recursos consolidados con afectaciones en facturación.</p>
                 </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm text-left">
@@ -955,7 +1163,7 @@ export default function Index() {
                       </tr>
                     </thead>
                     <tbody className="divide-y">
-                      {currentData.filter(d => calcularCostoNoReconocido(d) > 0).map((p, i) => (
+                      {costosNoReconocidosConsolidados.map((p: any, i) => (
                         <tr key={i} className="hover:bg-muted/30 transition-colors">
                           <td className="px-6 py-4">
                             <p className="font-bold text-foreground">{p.nombre}</p>
@@ -963,15 +1171,15 @@ export default function Index() {
                           </td>
                           <td className="px-6 py-4">
                             <span className="px-2.5 py-1 rounded-md text-xs font-bold bg-amber-50 text-amber-700 border border-amber-100">
-                              {p.tipoNoReconocimiento}
+                              {p.tiposAgrupados}
                             </span>
                           </td>
                           <td className="px-6 py-4 text-right font-medium text-rose-600">
-                            {formatCurrency(calcularCostoNoReconocido(p))}
+                            {formatCurrency(p.costoTotalPerdido)}
                           </td>
                         </tr>
                       ))}
-                      {currentData.filter(d => calcularCostoNoReconocido(d) > 0).length === 0 && (
+                      {costosNoReconocidosConsolidados.length === 0 && (
                         <tr><td colSpan={3} className="px-6 py-8 text-center text-muted-foreground">No hay costos no reconocidos en este periodo.</td></tr>
                       )}
                     </tbody>
