@@ -118,6 +118,52 @@ const getQuarter = (periodo: string) => {
   return 'Otro';
 };
 
+// NUEVA FUNCIÓN: Traductor de fechas a un número ordenable (ej: "02/2026" -> 202602)
+const getYYYYMM = (p: string) => {
+  if (!p) return 0;
+  const norm = String(p).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+  let y = new Date().getFullYear();
+  let m = 12;
+
+  const yearMatch = norm.match(/\d{4}/);
+  if (yearMatch) y = parseInt(yearMatch[0], 10);
+  else {
+    const yyMatch = norm.match(/[\/\-](\d{2})$/);
+    if (yyMatch) y = 2000 + parseInt(yyMatch[1], 10);
+  }
+
+  if (norm.includes('ene') || norm.includes('jan')) m = 1;
+  else if (norm.includes('feb')) m = 2;
+  else if (norm.includes('mar')) m = 3;
+  else if (norm.includes('abr') || norm.includes('apr')) m = 4;
+  else if (norm.includes('may')) m = 5;
+  else if (norm.includes('jun')) m = 6;
+  else if (norm.includes('jul')) m = 7;
+  else if (norm.includes('ago') || norm.includes('aug')) m = 8;
+  else if (norm.includes('sep')) m = 9;
+  else if (norm.includes('oct')) m = 10;
+  else if (norm.includes('nov')) m = 11;
+  else if (norm.includes('dic') || norm.includes('dec')) m = 12;
+  else if (norm.includes('q1')) m = 3;
+  else if (norm.includes('q2')) m = 6;
+  else if (norm.includes('q3')) m = 9;
+  else if (norm.includes('q4')) m = 12;
+  else {
+    let parts = norm.split(/[\/\-]/);
+    if (parts.length === 2) {
+      if (parts[0].length === 4) m = parseInt(parts[1], 10);
+      else m = parseInt(parts[0], 10);
+    } else if (parts.length === 3) {
+      if (parts[0].length === 4) m = parseInt(parts[1], 10);
+      else m = parseInt(parts[1], 10);
+    } else if (parts.length === 1 && !isNaN(parseInt(parts[0]))) {
+      m = parseInt(parts[0], 10);
+    }
+  }
+
+  return y * 100 + m;
+};
+
 const formatPeriodLabel = (periodo: string) => {
   if (!periodo) return 'Desconocido';
   const p = String(periodo).trim();
@@ -453,7 +499,7 @@ export default function Index() {
            });
          }
 
-         // 3. Cambios en Novedades (Costo No Reconocido / Pérdida por Tarifa)
+         // 3. Cambios en Novedades (Costo No Reconocido)
          const diffCosto = newVals.costoNoReconocido - oldVals.costoNoReconocido;
          if (diffCosto > 0) {
            const novs = Array.from(newVals.novedades).join(', ') || 'Novedad';
@@ -486,7 +532,7 @@ export default function Index() {
     return lowerP.includes('hora') || lowerP.includes('usd') || lowerP.includes('ctc') || lowerP.includes('hrs') || lowerP === 'mes';
   };
   
-  const periodosDisponibles = [...new Set(appData.map(d => d.periodo))].filter(p => !isInvalidPeriod(p as string)).sort().reverse() as string[];
+  const periodosDisponibles = [...new Set(appData.map(d => d.periodo))].filter(p => !isInvalidPeriod(p as string)).sort((a, b) => getYYYYMM(b as string) - getYYYYMM(a as string));
   
   const uniqueCOEs = [...new Set(appData.map(d => d.coe).filter(Boolean))].sort();
   const uniqueRoles = [...new Set(appData.map(d => getBaseRole(d.rol)).filter(Boolean))].sort();
@@ -595,12 +641,12 @@ export default function Index() {
     });
     return Object.keys(history).map(key => ({
       periodo: key, perfiles: history[key].size
-    })).sort((a, b) => a.periodo.localeCompare(b.periodo));
+    })).sort((a, b) => getYYYYMM(a.periodo) - getYYYYMM(b.periodo));
   }, [appData, filterCoe, filterRol, filterSeniority]);
 
   const newHiresHistoryData = useMemo(() => {
     const history: any[] = [];
-    const sortedPeriods = [...periodosDisponibles].sort((a, b) => a.localeCompare(b));
+    const sortedPeriods = [...periodosDisponibles].sort((a, b) => getYYYYMM(a) - getYYYYMM(b));
     let previousNames = new Set<string>();
 
     sortedPeriods.forEach(period => {
@@ -695,40 +741,17 @@ export default function Index() {
   }, [facturablesCurrent]);
 
   const marginTrendData = useMemo(() => {
-    const sortedPeriods = [...periodosDisponibles].sort((a, b) => a.localeCompare(b));
+    const sortedPeriods = [...periodosDisponibles].sort((a, b) => getYYYYMM(a) - getYYYYMM(b));
+    
+    // Determinar el mes actual real basado en la fecha del PC
     const dt = new Date();
     const currentYYYYMM = dt.getFullYear() * 100 + (dt.getMonth() + 1);
-
-    const getYYYYMM = (p: string) => {
-      const norm = String(p).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
-      const yearMatch = norm.match(/\d{4}/);
-      let y = yearMatch ? parseInt(yearMatch[0], 10) : dt.getFullYear();
-      let m = 12;
-      if (norm.match(/\b(ene|jan|01|1)\b/)) m = 1;
-      else if (norm.match(/\b(feb|02|2)\b/)) m = 2;
-      else if (norm.match(/\b(mar|03|3)\b/)) m = 3;
-      else if (norm.match(/\b(abr|apr|04|4)\b/)) m = 4;
-      else if (norm.match(/\b(may|05|5)\b/)) m = 5;
-      else if (norm.match(/\b(jun|06|6)\b/)) m = 6;
-      else if (norm.match(/\b(jul|07|7)\b/)) m = 7;
-      else if (norm.match(/\b(ago|aug|08|8)\b/)) m = 8;
-      else if (norm.match(/\b(sep|09|9)\b/)) m = 9;
-      else if (norm.match(/\b(oct|10)\b/)) m = 10;
-      else if (norm.match(/\b(nov|11)\b/)) m = 11;
-      else if (norm.match(/\b(dic|dec|12)\b/)) m = 12;
-      else if (norm.includes('q1')) m = 3;
-      else if (norm.includes('q2')) m = 6;
-      else if (norm.includes('q3')) m = 9;
-      else if (norm.includes('q4')) m = 12;
-      return y * 100 + m;
-    };
 
     let trend: any[] = [];
     sortedPeriods.forEach(period => {
        const pYYYYMM = getYYYYMM(period);
        const isHistorical = pYYYYMM <= currentYYYYMM;
-       const isFuture = pYYYYMM > currentYYYYMM;
-       const isExactCurrent = pYYYYMM === currentYYYYMM;
+       const isFuture = pYYYYMM >= currentYYYYMM;
 
        const periodData = appData.filter(d => 
           d.periodo === period && 
@@ -747,13 +770,16 @@ export default function Index() {
          periodoOriginal: period,
          periodoLabel: formatPeriodLabel(period),
          margenHistorico: isHistorical ? parseFloat(avgMargin.toFixed(1)) : null,
-         margenProyectado: (isFuture || isExactCurrent) ? parseFloat(avgMargin.toFixed(1)) : null,
+         margenProyectado: isFuture ? parseFloat(avgMargin.toFixed(1)) : null,
          pYYYYMM
        });
     });
 
+    // Asegurar que la línea punteada arranque exactamente donde termina la línea continua
     const lastHistIndex = trend.map(t => t.margenHistorico !== null).lastIndexOf(true);
-    if (lastHistIndex !== -1 && !trend[lastHistIndex].margenProyectado) {
+    const firstProjIndex = trend.findIndex(t => t.margenProyectado !== null);
+    
+    if (lastHistIndex !== -1 && firstProjIndex !== -1 && lastHistIndex < firstProjIndex) {
       trend[lastHistIndex].margenProyectado = trend[lastHistIndex].margenHistorico;
     }
 
@@ -897,8 +923,13 @@ export default function Index() {
       <header className="border-b bg-card px-6 py-4 sticky top-0 z-20">
         <div className="mx-auto flex max-w-7xl items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary">
-              <BarChart3 className="h-5 w-5 text-primary-foreground" />
+            <div className="flex h-10 w-10 items-center justify-center overflow-hidden rounded-lg shrink-0 bg-transparent">
+              <img 
+                src="/logo.jpg" 
+                alt="Logo Inteligencia" 
+                className="w-full h-full object-contain"
+                onError={(e) => { e.currentTarget.src = 'https://placehold.co/40x40/3b82f6/white?text=Logo'; }}
+              />
             </div>
             <div>
               <h1 className="text-lg font-bold text-foreground">Panel de Métricas</h1>
@@ -1377,8 +1408,8 @@ export default function Index() {
                         <XAxis dataKey="periodoOriginal" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} dy={10} tickFormatter={(tick) => formatPeriodLabel(tick)} />
                         <YAxis axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} />
                         <RechartsTooltip labelFormatter={(label) => formatPeriodLabel(label as string)} contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }} />
-                        <Line type="monotone" dataKey="margenHistorico" name="Margen Histórico (%)" stroke="#3B82F6" strokeWidth={3} dot={{ r: 4, strokeWidth: 2, fill: '#fff' }} activeDot={{ r: 6 }} />
-                        <Line type="monotone" dataKey="margenProyectado" name="Margen Proyectado (%)" stroke="#F59E0B" strokeDasharray="5 5" strokeWidth={3} dot={{ r: 4, strokeWidth: 2, fill: '#fff' }} activeDot={{ r: 6 }} />
+                        <Line type="monotone" dataKey="margenHistorico" name="Margen Actual (%)" stroke="#3B82F6" strokeWidth={3} dot={{ r: 4, strokeWidth: 2, fill: '#fff' }} activeDot={{ r: 6 }} connectNulls={false} />
+                        <Line type="monotone" dataKey="margenProyectado" name="Margen Proyectado (%)" stroke="#F59E0B" strokeDasharray="5 5" strokeWidth={3} dot={{ r: 4, strokeWidth: 2, fill: '#fff' }} activeDot={{ r: 6 }} connectNulls={false} />
                       </LineChart>
                     </ResponsiveContainer>
                   </div>
