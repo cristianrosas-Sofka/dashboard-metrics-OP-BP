@@ -925,7 +925,7 @@ export default function Index() {
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center overflow-hidden rounded-lg shrink-0 bg-transparent">
               <img 
-                src="/logo.jpg.png" 
+                src="/logo.jpg" 
                 alt="Logo Inteligencia" 
                 className="w-full h-full object-contain"
                 onError={(e) => { e.currentTarget.src = 'https://placehold.co/40x40/3b82f6/white?text=Logo'; }}
