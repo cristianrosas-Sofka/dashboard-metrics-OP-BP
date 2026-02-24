@@ -10,13 +10,13 @@ import { mockPeople, mockFinancialRecords } from "@/data/mockData";
 import { computeKPIs } from "@/lib/calculations";
 import { FilterState } from "@/types/dashboard";
 import { BarChart3, Users, TrendingUp, Clock, AlertTriangle } from "lucide-react";
-import React, { useState, useMemo, useRef } from "react";
+import React, { useState, useMemo, useRef, useEffect } from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { 
   BarChart3, Users, TrendingUp, Clock, AlertTriangle, 
   DollarSign, TrendingDown, ArrowUpRight, ArrowDownRight, 
   AlertCircle, Upload, Calendar, Search, Filter, UserPlus, Clock4,
-  Target, BarChart4
+  Target, BarChart4, Link, RefreshCw, History, Trash2, PlusCircle, MinusCircle
 } from "lucide-react";
 import { 
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer,
@@ -65,12 +65,9 @@ const getInitials = (name: string) => {
   return name.split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase();
 };
 
-// NUEVA FUNCIÓN: Extraer el rol base (elimina seniority del texto para agrupar)
 const getBaseRole = (rolStr: any) => {
   if (!rolStr) return 'Sin Rol';
-  // Busca y elimina palabras clave de seniority (ignorando mayúsculas/minúsculas)
   let clean = String(rolStr).replace(/\b(jr\.?|junior|ssr\.?|semi[\s-]?senior|sr\.?|senior|mid|middle)\b/gi, '');
-  // Limpia guiones, paréntesis y espacios sobrantes que hayan quedado (Ej: "QA - " -> "QA")
   clean = clean.replace(/[\-\(\)]/g, ' ').replace(/\s+/g, ' ').trim();
   return clean || 'Sin Rol';
 };
@@ -125,13 +122,11 @@ const getQuarter = (periodo: string) => {
   return 'Otro';
 };
 
-// NUEVA FUNCIÓN: Formateador de Fechas a Palabras (Ej: "01/02/2026" -> "Febrero 2026")
 const formatPeriodLabel = (periodo: string) => {
   if (!periodo) return 'Desconocido';
   const p = String(periodo).trim();
   const meses = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
 
-  // Caso: DD/MM/YYYY o DD-MM-YYYY
   let match = p.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
   if (match) {
     let m = parseInt(match[2], 10);
@@ -140,7 +135,6 @@ const formatPeriodLabel = (periodo: string) => {
     if (m >= 1 && m <= 12) return `${meses[m - 1]} ${y}`;
   }
 
-  // Caso: YYYY-MM-DD o YYYY/MM/DD
   match = p.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
   if (match) {
     let y = parseInt(match[1], 10);
@@ -148,7 +142,6 @@ const formatPeriodLabel = (periodo: string) => {
     if (m >= 1 && m <= 12) return `${meses[m - 1]} ${y}`;
   }
 
-  // Caso: MM/YYYY o YYYY-MM
   match = p.match(/^(\d{1,2})[\/\-](\d{4})$/);
   if (match) {
     let m = parseInt(match[1], 10);
@@ -162,7 +155,6 @@ const formatPeriodLabel = (periodo: string) => {
     if (m >= 1 && m <= 12) return `${meses[m - 1]} ${y}`;
   }
 
-  // Si no cuadra con fechas numéricas, devolver la cadena capitalizada
   return p.charAt(0).toUpperCase() + p.slice(1);
 };
 
@@ -175,138 +167,276 @@ export default function Index() {
   const [selectedPeriod, setSelectedPeriod] = useState<string>('');
   const [selectedQuarter, setSelectedQuarter] = useState<string>('Todos');
   const [isUsingRealData, setIsUsingRealData] = useState(false);
+  
+  // Estados de Integración con Google Sheets
+  const [sheetUrl, setSheetUrl] = useState('');
+  const [showSheetModal, setShowSheetModal] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+
+  // Historial de Cambios (Data Diff Engine)
+  const [changeLogs, setChangeLogs] = useState<any[]>([]);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Estados para la Barra de Filtros (Nivel de Mes)
+  // Filtros UI
   const [filterCoe, setFilterCoe] = useState<string>('Todos');
   const [filterRol, setFilterRol] = useState<string>('Todos');
   const [filterSeniority, setFilterSeniority] = useState<string>('Todos');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
-  // --- MOTOR DE LECTURA DE CSV ---
+  // Cargar logs al iniciar
+  useEffect(() => {
+    const savedLogs = localStorage.getItem('dashboard_changelogs');
+    if (savedLogs) {
+      try { setChangeLogs(JSON.parse(savedLogs)); } catch(e) {}
+    }
+  }, []);
+
+  // --- MOTOR DE TRAZABILIDAD (Compara vieja data vs nueva data) ---
+  const computeDataDiff = (oldData: any[], newData: any[]) => {
+    if (!oldData || oldData.length === 0) return []; // Si es la primera vez que sube, no hay historial que mostrar
+
+    const oldMap = new Map(oldData.map(d => [`${d.nombre}-${d.periodo}`, d]));
+    const newMap = new Map(newData.map(d => [`${d.nombre}-${d.periodo}`, d]));
+    const newChanges: any[] = [];
+    
+    // Obtener hora local para el log
+    const dt = new Date();
+    const timestamp = `${dt.toLocaleDateString('es-ES')} ${dt.toLocaleTimeString('es-ES', {hour: '2-digit', minute:'2-digit'})}`;
+
+    newData.forEach(newRow => {
+      // Solo nos importa si son facturables
+      if (!newRow.tipoAsignacion || !newRow.tipoAsignacion.toString().toUpperCase().includes('FACTURABLE')) return;
+      if (!esPersonaValidaParaHeadcount(newRow)) return;
+
+      const key = `${newRow.nombre}-${newRow.periodo}`;
+      const oldRow = oldMap.get(key);
+
+      if (!oldRow) {
+         // Verificamos que el "oldRow" no haya sido filtrado por ser no facturable antes
+         newChanges.push({ id: Math.random(), date: timestamp, type: 'added', msg: `Se agregó un nuevo registro facturable para ${newRow.nombre} en ${formatPeriodLabel(newRow.periodo)}.` });
+      } else {
+         // Comparar Ingresos
+         const oldIngresos = Number(oldRow.ingresos) || 0;
+         const newIngresos = Number(newRow.ingresos) || 0;
+         if (oldIngresos !== newIngresos) {
+           newChanges.push({ id: Math.random(), date: timestamp, type: newIngresos > oldIngresos ? 'up' : 'down', msg: `${newRow.nombre} (${formatPeriodLabel(newRow.periodo)}): Ingresos pasaron de ${formatCurrency(oldIngresos)} a ${formatCurrency(newIngresos)}.`});
+         }
+
+         // Comparar Margen
+         const oldMargen = typeof oldRow.margen === 'number' ? oldRow.margen : null;
+         const newMargen = typeof newRow.margen === 'number' ? newRow.margen : null;
+         if (oldMargen !== newMargen && newMargen !== null && oldMargen !== null) {
+           newChanges.push({ id: Math.random(), date: timestamp, type: newMargen > oldMargen ? 'up' : 'down', msg: `${newRow.nombre} (${formatPeriodLabel(newRow.periodo)}): Su margen cambió de ${oldMargen.toFixed(1)}% a ${newMargen.toFixed(1)}%.`});
+         }
+
+         // Comparar Novedades (Costo no reconocido)
+         const oldNov = (oldRow.tipoNoReconocimiento || '').toString().trim();
+         const newNov = (newRow.tipoNoReconocimiento || '').toString().trim();
+         if (oldNov !== newNov && newNov !== '' && newNov !== 'N/A' && newNov !== '0') {
+           newChanges.push({ id: Math.random(), date: timestamp, type: 'info', msg: `${newRow.nombre} (${formatPeriodLabel(newRow.periodo)}): Se le registró la novedad "${newNov}".`});
+         }
+      }
+    });
+
+    oldData.forEach(oldRow => {
+       if (!oldRow.tipoAsignacion || !oldRow.tipoAsignacion.toString().toUpperCase().includes('FACTURABLE')) return;
+       if (!esPersonaValidaParaHeadcount(oldRow)) return;
+
+       const key = `${oldRow.nombre}-${oldRow.periodo}`;
+       if (!newMap.has(key)) {
+          newChanges.push({ id: Math.random(), date: timestamp, type: 'removed', msg: `El registro de ${oldRow.nombre} en ${formatPeriodLabel(oldRow.periodo)} desapareció o dejó de ser facturable.` });
+       }
+    });
+
+    return newChanges;
+  };
+
+
+  // --- MOTOR CENTRAL DE LECTURA Y LIMPIEZA DE CSV ---
+  const processRawCSV = (text: string) => {
+    const lines = text.split(/\r?\n/);
+    if (lines.length < 2) {
+      setErrorMsg("El archivo parece estar vacío o no es un CSV válido.");
+      return;
+    }
+
+    const parseCSVLine = (line: string) => {
+      const result = [];
+      let cell = '';
+      let inQuotes = false;
+      for (let i = 0; i < line.length; i++) {
+        if (line[i] === '"') {
+          inQuotes = !inQuotes;
+        } else if (line[i] === ',' && !inQuotes) {
+          result.push(cell.trim());
+          cell = '';
+        } else {
+          cell += line[i];
+        }
+      }
+      result.push(cell.trim());
+      return result;
+    };
+
+    let headerRowIndex = 0;
+    let maxMatches = 0;
+    let rawHeaders: string[] = [];
+
+    const keywords = ['nombre', 'rol', 'perfil', 'seniority', 'coe', 'centro', 'ingreso', 'margen', 'valor', 'tarifa', 'horas', 'tipo', 'mes', 'periodo', 'asignacion', 'asignadas', 'motivo', 'ajuste', 'observacion', 'comentario', 'nota'];
+
+    const scanLimit = Math.min(lines.length, 20);
+    for (let i = 0; i < scanLimit; i++) {
+      if (!lines[i].trim()) continue;
+      const currentLineParsed = parseCSVLine(lines[i]);
+      let matches = 0;
+      currentLineParsed.forEach(cell => {
+        const norm = cell.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+        if (keywords.some(kw => norm.includes(kw))) matches++;
+      });
+      if (matches > maxMatches) {
+        maxMatches = matches;
+        headerRowIndex = i;
+        rawHeaders = currentLineParsed;
+      }
+    }
+    
+    const normalizeHeader = (h: string) => h.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+    const headers = rawHeaders.map(h => {
+      const norm = normalizeHeader(h);
+      if (norm.includes('nombre')) return 'nombre';
+      if (norm.includes('rol') || norm.includes('perfil')) return 'rol';
+      if (norm.includes('seniority') || norm.includes('nivel')) return 'seniority';
+      if (norm.includes('centro') || norm.includes('coe')) return 'coe'; 
+      if (norm.includes('fecha') && norm.includes('ingreso')) return 'fechaIngreso';
+      if (norm === 'margen' || norm.includes('margen')) return 'margen';
+      if (norm.includes('valor real') || norm.includes('ingreso')) return 'ingresos'; 
+      if ((norm.includes('tarifa') || norm.includes('rate')) && !norm.includes('hora')) return 'tarifa';
+      if (norm.includes('horas') && norm.includes('asignadas')) return 'horasAsignadas'; 
+      if (norm.includes('horas') && norm.includes('reconocid')) return 'horasReconocidas'; 
+      if (norm.includes('tipo') && (norm.includes('reconocimiento') || norm.includes('novedad'))) return 'tipoNoReconocimiento'; 
+      if (norm.includes('motivo') && norm.includes('ajuste')) return 'motivoAjuste'; 
+      if (norm.includes('observacion') || norm.includes('comentario') || norm.includes('nota')) return 'observacion'; 
+      if (norm === 'mes' || norm.includes('periodo')) return 'periodo'; 
+      if (norm.includes('asignacion') || norm.includes('tipo asignacion')) return 'tipoAsignacion'; 
+      return h; 
+    });
+
+    const parsedData: any[] = [];
+    for (let i = headerRowIndex + 1; i < lines.length; i++) {
+      if (!lines[i].trim()) continue;
+      const currentLine = parseCSVLine(lines[i]);
+      const obj: any = {};
+      for (let j = 0; j < headers.length; j++) {
+        let val: any = currentLine[j] || '';
+        if (['margen', 'ingresos', 'costo', 'tarifa', 'horasReconocidas', 'horasAsignadas'].includes(headers[j])) {
+          let strVal = String(val).toUpperCase().trim();
+          if (strVal === '' || strVal.includes('DIV') || strVal.includes('N/A') || strVal === '-') {
+            val = null;
+          } else {
+            let isPercentage = strVal.includes('%');
+            let cleanNum = strVal.replace(/[^0-9.,-]/g, ''); 
+            if (cleanNum === '' || cleanNum === '-') {
+              val = null;
+            } else {
+              if (cleanNum.includes('.') && cleanNum.includes(',')) {
+                if (cleanNum.lastIndexOf(',') > cleanNum.lastIndexOf('.')) cleanNum = cleanNum.replace(/\./g, '').replace(',', '.');
+                else cleanNum = cleanNum.replace(/,/g, '');
+              } else if (cleanNum.includes(',')) cleanNum = cleanNum.replace(/,/g, '.');
+              
+              let numVal = parseFloat(cleanNum);
+              if (!isNaN(numVal)) {
+                if (headers[j] === 'margen') {
+                  if (!isPercentage && numVal > -1 && numVal < 1 && numVal !== 0) numVal = numVal * 100;
+                }
+                val = numVal;
+              } else val = null;
+            }
+          }
+        }
+        obj[headers[j]] = val;
+      }
+      obj.id = obj.id || i;
+      parsedData.push(obj);
+    }
+
+    // --- EJECUTAR MOTOR DE DIFERENCIAS ANTES DE GUARDAR ---
+    const savedSnapshotStr = localStorage.getItem('dashboard_snapshot_data');
+    if (savedSnapshotStr) {
+      try {
+        const oldData = JSON.parse(savedSnapshotStr);
+        const newChanges = computeDataDiff(oldData, parsedData);
+        
+        if (newChanges.length > 0) {
+          setChangeLogs(prev => {
+            const updatedLogs = [...newChanges, ...prev].slice(0, 100); // Mantener máximo 100 registros históricos
+            localStorage.setItem('dashboard_changelogs', JSON.stringify(updatedLogs));
+            return updatedLogs;
+          });
+        }
+      } catch (e) {}
+    }
+    
+    // Guardar nuevo snapshot para la próxima vez
+    localStorage.setItem('dashboard_snapshot_data', JSON.stringify(parsedData));
+
+    setAppData(parsedData);
+    setIsUsingRealData(true);
+    
+    const isInvalidPeriod = (p: string) => {
+      if (!p || typeof p !== 'string') return true;
+      const lowerP = p.toLowerCase();
+      return lowerP.includes('hora') || lowerP.includes('usd') || lowerP.includes('ctc') || lowerP.includes('hrs') || lowerP === 'mes';
+    };
+
+    const periods = [...new Set(parsedData.map(d => d.periodo))].filter(p => !isInvalidPeriod(p)).sort().reverse();
+    if (periods.length > 0) setSelectedPeriod(periods[0] as string);
+  };
+
+  const clearLogs = () => {
+    setChangeLogs([]);
+    localStorage.removeItem('dashboard_changelogs');
+  };
+
+  // --- MÉTODOS DE INGRESO (ARCHIVO LOCAL vs GOOGLE SHEETS) ---
   const handleFileUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
-
     const reader = new FileReader();
     reader.onload = (e) => {
       const text = e.target?.result as string;
-      const lines = text.split(/\r?\n/);
-      if (lines.length < 2) return alert("El archivo parece estar vacío.");
-
-      const parseCSVLine = (line: string) => {
-        const result = [];
-        let cell = '';
-        let inQuotes = false;
-        for (let i = 0; i < line.length; i++) {
-          if (line[i] === '"') {
-            inQuotes = !inQuotes;
-          } else if (line[i] === ',' && !inQuotes) {
-            result.push(cell.trim());
-            cell = '';
-          } else {
-            cell += line[i];
-          }
-        }
-        result.push(cell.trim());
-        return result;
-      };
-
-      let headerRowIndex = 0;
-      let maxMatches = 0;
-      let rawHeaders: string[] = [];
-
-      const keywords = ['nombre', 'rol', 'perfil', 'seniority', 'coe', 'centro', 'ingreso', 'margen', 'valor', 'tarifa', 'horas', 'tipo', 'mes', 'periodo', 'asignacion', 'asignadas', 'motivo', 'ajuste', 'observacion', 'comentario', 'nota'];
-
-      const scanLimit = Math.min(lines.length, 20);
-      for (let i = 0; i < scanLimit; i++) {
-        if (!lines[i].trim()) continue;
-        const currentLineParsed = parseCSVLine(lines[i]);
-        let matches = 0;
-        currentLineParsed.forEach(cell => {
-          const norm = cell.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
-          if (keywords.some(kw => norm.includes(kw))) matches++;
-        });
-        if (matches > maxMatches) {
-          maxMatches = matches;
-          headerRowIndex = i;
-          rawHeaders = currentLineParsed;
-        }
-      }
-      
-      const normalizeHeader = (h: string) => h.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
-      const headers = rawHeaders.map(h => {
-        const norm = normalizeHeader(h);
-        if (norm.includes('nombre')) return 'nombre';
-        if (norm.includes('rol') || norm.includes('perfil')) return 'rol';
-        if (norm.includes('seniority') || norm.includes('nivel')) return 'seniority';
-        if (norm.includes('centro') || norm.includes('coe')) return 'coe'; 
-        if (norm.includes('fecha') && norm.includes('ingreso')) return 'fechaIngreso';
-        if (norm === 'margen' || norm.includes('margen')) return 'margen';
-        if (norm.includes('valor real') || norm.includes('ingreso')) return 'ingresos'; 
-        if ((norm.includes('tarifa') || norm.includes('rate')) && !norm.includes('hora')) return 'tarifa';
-        if (norm.includes('horas') && norm.includes('asignadas')) return 'horasAsignadas'; 
-        if (norm.includes('horas') && norm.includes('reconocid')) return 'horasReconocidas'; 
-        if (norm.includes('tipo') && (norm.includes('reconocimiento') || norm.includes('novedad'))) return 'tipoNoReconocimiento'; 
-        if (norm.includes('motivo') && norm.includes('ajuste')) return 'motivoAjuste'; 
-        if (norm.includes('observacion') || norm.includes('comentario') || norm.includes('nota')) return 'observacion'; 
-        if (norm === 'mes' || norm.includes('periodo')) return 'periodo'; 
-        if (norm.includes('asignacion') || norm.includes('tipo asignacion')) return 'tipoAsignacion'; 
-        return h; 
-      });
-
-      const parsedData: any[] = [];
-      for (let i = headerRowIndex + 1; i < lines.length; i++) {
-        if (!lines[i].trim()) continue;
-        const currentLine = parseCSVLine(lines[i]);
-        const obj: any = {};
-        for (let j = 0; j < headers.length; j++) {
-          let val: any = currentLine[j] || '';
-          if (['margen', 'ingresos', 'costo', 'tarifa', 'horasReconocidas', 'horasAsignadas'].includes(headers[j])) {
-            let strVal = String(val).toUpperCase().trim();
-            if (strVal === '' || strVal.includes('DIV') || strVal.includes('N/A') || strVal === '-') {
-              val = null;
-            } else {
-              let isPercentage = strVal.includes('%');
-              let cleanNum = strVal.replace(/[^0-9.,-]/g, ''); 
-              if (cleanNum === '' || cleanNum === '-') {
-                val = null;
-              } else {
-                if (cleanNum.includes('.') && cleanNum.includes(',')) {
-                  if (cleanNum.lastIndexOf(',') > cleanNum.lastIndexOf('.')) cleanNum = cleanNum.replace(/\./g, '').replace(',', '.');
-                  else cleanNum = cleanNum.replace(/,/g, '');
-                } else if (cleanNum.includes(',')) cleanNum = cleanNum.replace(/,/g, '.');
-                
-                let numVal = parseFloat(cleanNum);
-                if (!isNaN(numVal)) {
-                  if (headers[j] === 'margen') {
-                    if (!isPercentage && numVal > -1 && numVal < 1 && numVal !== 0) numVal = numVal * 100;
-                  }
-                  val = numVal;
-                } else val = null;
-              }
-            }
-          }
-          obj[headers[j]] = val;
-        }
-        obj.id = obj.id || i;
-        parsedData.push(obj);
-      }
-
-      setAppData(parsedData);
-      setIsUsingRealData(true);
-      
-      const isInvalidPeriod = (p: string) => {
-        if (!p || typeof p !== 'string') return true;
-        const lowerP = p.toLowerCase();
-        return lowerP.includes('hora') || lowerP.includes('usd') || lowerP.includes('ctc') || lowerP.includes('hrs') || lowerP === 'mes';
-      };
-
-      const periods = [...new Set(parsedData.map(d => d.periodo))].filter(p => !isInvalidPeriod(p)).sort().reverse();
-      if (periods.length > 0) setSelectedPeriod(periods[0] as string);
+      processRawCSV(text);
     };
     reader.readAsText(file);
   };
+
+  const syncWithGoogleSheets = async (url: string) => {
+    if (!url) return;
+    setIsLoading(true);
+    setErrorMsg('');
+    try {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error("No se pudo obtener el archivo");
+      const text = await response.text();
+      processRawCSV(text);
+      localStorage.setItem('dashboard_sheet_url', url);
+      setShowSheetModal(false);
+    } catch (err) {
+      console.error(err);
+      setErrorMsg('Error al conectar. Verifica que el enlace sea un CSV válido publicado en la web.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    const savedUrl = localStorage.getItem('dashboard_sheet_url');
+    if (savedUrl) {
+      setSheetUrl(savedUrl);
+      syncWithGoogleSheets(savedUrl);
+    }
+  }, []);
 
   // --- CÁLCULOS Y FILTROS MATEMÁTICOS ---
   const isInvalidPeriod = (p: string) => {
@@ -317,12 +447,10 @@ export default function Index() {
   
   const periodosDisponibles = [...new Set(appData.map(d => d.periodo))].filter(p => !isInvalidPeriod(p as string)).sort().reverse() as string[];
   
-  // Opciones para los filtros
   const uniqueCOEs = [...new Set(appData.map(d => d.coe).filter(Boolean))].sort();
   const uniqueRoles = [...new Set(appData.map(d => getBaseRole(d.rol)).filter(Boolean))].sort();
   const uniqueSeniorities = [...new Set(appData.map(d => d.seniority).filter(Boolean))].sort();
 
-  // Filtrado por Período Mensual (Para el resto del dashboard)
   const currentDataRaw = useMemo(() => appData.filter(d => d.periodo === selectedPeriod), [appData, selectedPeriod]);
   const previousPeriod = periodosDisponibles[periodosDisponibles.indexOf(selectedPeriod) + 1] || null;
   const previousDataRaw = useMemo(() => appData.filter(d => d.periodo === previousPeriod), [appData, previousPeriod]);
@@ -338,7 +466,6 @@ export default function Index() {
   const currentData = useMemo(() => applyFilters(currentDataRaw), [currentDataRaw, filterCoe, filterRol, filterSeniority, searchQuery]);
   const previousData = useMemo(() => applyFilters(previousDataRaw), [previousDataRaw, filterCoe, filterRol, filterSeniority, searchQuery]);
 
-  // KPIs MENSUALES
   const facturablesCurrent = currentData.filter(d => d.tipoAsignacion && d.tipoAsignacion.toString().toUpperCase().includes('FACTURABLE') && esPersonaValidaParaHeadcount(d));
   
   const totalIngresos = currentData.reduce((sum, item) => sum + (Number(item.ingresos) || 0), 0);
@@ -357,17 +484,13 @@ export default function Index() {
 
   const headcountTotal = new Set(facturablesCurrent.map(d => d.nombre)).size;
 
-  // --- CÁLCULOS GLOBALES (YTD / TRIMESTRALES) PARA LOS NUEVOS KPIs ---
   const globalKpiData = useMemo(() => {
     let data = appData.filter(d => !isInvalidPeriod(d.periodo));
-    
-    // Solo Facturables para la vista global
     data = data.filter(d => 
       d.tipoAsignacion && 
       d.tipoAsignacion.toString().toUpperCase().includes('FACTURABLE') && 
       esPersonaValidaParaHeadcount(d)
     );
-
     if (selectedQuarter === 'Todos') return data;
     return data.filter(d => getQuarter(d.periodo) === selectedQuarter);
   }, [appData, selectedQuarter]);
@@ -380,11 +503,9 @@ export default function Index() {
     ? datosConMargenGlobal.reduce((sum, d) => sum + d.margen, 0) / datosConMargenGlobal.length 
     : 0;
 
-  // Identificador autónomo del mes actual real
   const isCurrentMonth = (periodo: string) => {
     if (!periodo) return false;
     const p = String(periodo).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
-    
     const now = new Date();
     const y = now.getFullYear();
     const m = now.getMonth() + 1;
@@ -415,18 +536,15 @@ export default function Index() {
   const mesEnCurso = new Intl.DateTimeFormat('es-ES', { month: 'long' }).format(now);
   const labelMesEnCurso = mesEnCurso.charAt(0).toUpperCase() + mesEnCurso.slice(1);
 
-
   // =========================================================
-  // GRÁFICAS Y CONSOLIDACIÓN PESTAÑA 1 (ESTADO DEL PERSONAL)
+  // GRÁFICAS PESTAÑA 1 (ESTADO DEL PERSONAL)
   // =========================================================
-
-  // Histórico de Evolución (Línea)
   const historyData = useMemo(() => {
     const history: any = {};
     appData.forEach(d => {
       if(isInvalidPeriod(d.periodo)) return;
       if (filterCoe !== 'Todos' && d.coe !== filterCoe) return;
-      if (filterRol !== 'Todos' && d.rol !== filterRol) return;
+      if (filterRol !== 'Todos' && getBaseRole(d.rol) !== filterRol) return;
       if (filterSeniority !== 'Todos' && d.seniority !== filterSeniority) return;
 
       if(d.tipoAsignacion && d.tipoAsignacion.toString().toUpperCase().includes('FACTURABLE') && esPersonaValidaParaHeadcount(d)) {
@@ -439,7 +557,6 @@ export default function Index() {
     })).sort((a, b) => a.periodo.localeCompare(b.periodo));
   }, [appData, filterCoe, filterRol, filterSeniority]);
 
-  // Histórico de Nuevos Ingresos (Barras)
   const newHiresHistoryData = useMemo(() => {
     const history: any[] = [];
     const sortedPeriods = [...periodosDisponibles].sort((a, b) => a.localeCompare(b));
@@ -448,11 +565,10 @@ export default function Index() {
     sortedPeriods.forEach(period => {
       if(isInvalidPeriod(period)) return;
 
-      // Obtener datos del mes evaluado y filtrarlo por condiciones
       const periodData = appData.filter(d => d.periodo === period && d.tipoAsignacion && d.tipoAsignacion.toString().toUpperCase().includes('FACTURABLE') && esPersonaValidaParaHeadcount(d));
       const filteredPeriodData = periodData.filter(d => {
         if (filterCoe !== 'Todos' && d.coe !== filterCoe) return false;
-        if (filterRol !== 'Todos' && d.rol !== filterRol) return false;
+        if (filterRol !== 'Todos' && getBaseRole(d.rol) !== filterRol) return false;
         if (filterSeniority !== 'Todos' && d.seniority !== filterSeniority) return false;
         return true;
       });
@@ -475,7 +591,6 @@ export default function Index() {
     return history;
   }, [appData, periodosDisponibles, filterCoe, filterRol, filterSeniority]);
 
-  // Donas (COE, Seniority y la nueva de ROL)
   const coeDistribution = useMemo(() => {
     const dist: any = {};
     const seen = new Set();
@@ -510,18 +625,100 @@ export default function Index() {
   }, [facturablesCurrent]);
 
 
-  // Gráficas Pestaña 2
+  // =========================================================
+  // GRÁFICAS PESTAÑA 2 (MARGEN E INGRESOS)
+  // =========================================================
+
   const margenPorRol = useMemo(() => {
     const roles: any = {};
-    const facturablesConMargen = facturablesCurrent.filter(d => d.margen !== null && typeof d.margen === 'number' && !isNaN(d.margen));
+    
+    const facturablesConMargen = facturablesCurrent.filter(d => {
+      if (d.margen === null || typeof d.margen !== 'number' || isNaN(d.margen)) return false;
+      const nombreLower = String(d.nombre || '').toLowerCase();
+      const rolLower = String(d.rol || '').toLowerCase();
+      if (nombreLower.includes('proyectado')) return false;
+      if (rolLower.includes('(media)') || rolLower.includes('(alta)')) return false;
+      return true;
+    });
+
     facturablesConMargen.forEach(d => {
       const baseRol = getBaseRole(d.rol);
       if (!roles[baseRol]) roles[baseRol] = { sum: 0, count: 0 };
       roles[baseRol].sum += d.margen;
       roles[baseRol].count += 1;
     });
-    return Object.keys(roles).map(key => ({ name: key, Margen: Math.round(roles[key].sum / roles[key].count) }));
+    
+    return Object.keys(roles)
+      .map(key => ({ name: key, Margen: Math.round(roles[key].sum / roles[key].count) }))
+      .sort((a, b) => b.Margen - a.Margen);
   }, [facturablesCurrent]);
+
+  const marginTrendData = useMemo(() => {
+    const sortedPeriods = [...periodosDisponibles].sort((a, b) => a.localeCompare(b));
+    const dt = new Date();
+    const currentYYYYMM = dt.getFullYear() * 100 + (dt.getMonth() + 1);
+
+    const getYYYYMM = (p: string) => {
+      const norm = String(p).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+      const yearMatch = norm.match(/\d{4}/);
+      let y = yearMatch ? parseInt(yearMatch[0], 10) : dt.getFullYear();
+      let m = 12;
+      if (norm.match(/\b(ene|jan|01|1)\b/)) m = 1;
+      else if (norm.match(/\b(feb|02|2)\b/)) m = 2;
+      else if (norm.match(/\b(mar|03|3)\b/)) m = 3;
+      else if (norm.match(/\b(abr|apr|04|4)\b/)) m = 4;
+      else if (norm.match(/\b(may|05|5)\b/)) m = 5;
+      else if (norm.match(/\b(jun|06|6)\b/)) m = 6;
+      else if (norm.match(/\b(jul|07|7)\b/)) m = 7;
+      else if (norm.match(/\b(ago|aug|08|8)\b/)) m = 8;
+      else if (norm.match(/\b(sep|09|9)\b/)) m = 9;
+      else if (norm.match(/\b(oct|10)\b/)) m = 10;
+      else if (norm.match(/\b(nov|11)\b/)) m = 11;
+      else if (norm.match(/\b(dic|dec|12)\b/)) m = 12;
+      else if (norm.includes('q1')) m = 3;
+      else if (norm.includes('q2')) m = 6;
+      else if (norm.includes('q3')) m = 9;
+      else if (norm.includes('q4')) m = 12;
+      return y * 100 + m;
+    };
+
+    let trend: any[] = [];
+    sortedPeriods.forEach(period => {
+       const pYYYYMM = getYYYYMM(period);
+       const isHistorical = pYYYYMM <= currentYYYYMM;
+       const isFuture = pYYYYMM > currentYYYYMM;
+       const isExactCurrent = pYYYYMM === currentYYYYMM;
+
+       const periodData = appData.filter(d => 
+          d.periodo === period && 
+          d.tipoAsignacion && 
+          d.tipoAsignacion.toString().toUpperCase().includes('FACTURABLE') && 
+          esPersonaValidaParaHeadcount(d) &&
+          d.margen !== null && typeof d.margen === 'number' && !isNaN(d.margen)
+       );
+
+       let avgMargin = 0;
+       if (periodData.length > 0) {
+         avgMargin = periodData.reduce((sum, d) => sum + d.margen, 0) / periodData.length;
+       }
+
+       trend.push({
+         periodoOriginal: period,
+         periodoLabel: formatPeriodLabel(period),
+         margenHistorico: isHistorical ? parseFloat(avgMargin.toFixed(1)) : null,
+         margenProyectado: (isFuture || isExactCurrent) ? parseFloat(avgMargin.toFixed(1)) : null,
+         pYYYYMM
+       });
+    });
+
+    const lastHistIndex = trend.map(t => t.margenHistorico !== null).lastIndexOf(true);
+    if (lastHistIndex !== -1 && !trend[lastHistIndex].margenProyectado) {
+      trend[lastHistIndex].margenProyectado = trend[lastHistIndex].margenHistorico;
+    }
+
+    return trend;
+  }, [appData, periodosDisponibles]);
+
 
   const personasOperativas = currentData.filter(d => d.margen !== null && !isNaN(d.margen) && !tieneMotivoAjuste(d.motivoAjuste));
   
@@ -538,7 +735,6 @@ export default function Index() {
   const top5Márgenes = [...personasConsolidadas].sort((a, b) => b.margen - a.margen).slice(0, 5);
   const bottom5Márgenes = [...personasConsolidadas].sort((a, b) => a.margen - b.margen).slice(0, 5);
 
-  // --- CONSOLIDACIÓN PARA TABLAS (Evitar personas duplicadas por mes) ---
   const uniqueFacturablesCurrent = Array.from(new Map(facturablesCurrent.map(item => [item.nombre, item])).values());
   const facturablesPrevListNames = new Set(previousDataRaw.filter(d => d.tipoAsignacion && d.tipoAsignacion.toString().toUpperCase().includes('FACTURABLE') && esPersonaValidaParaHeadcount(d)).map(p => p.nombre));
   
@@ -550,7 +746,6 @@ export default function Index() {
 
   const proyectadosList = Array.from(new Map(currentData.filter(isProyectado).map(item => [item.nombre, item])).values());
 
-  // Consolidar los Costos no reconocidos (Agrupando a la misma persona si tiene varios registros)
   const costosNoReconocidosConsolidados = useMemo(() => {
     const map = new Map();
     currentData.forEach(d => {
@@ -570,7 +765,6 @@ export default function Index() {
     return Array.from(map.values());
   }, [currentData]);
 
-  // Insights Pestaña 3 (Mapeando sobre los consolidados)
   const insights = useMemo(() => {
     if (!previousPeriod) return [{ type: 'info', text: 'Esperando más datos históricos para generar comparativas.' }];
     const arr: any[] = [];
@@ -581,7 +775,6 @@ export default function Index() {
     return arr;
   }, [costosNoReconocidosConsolidados, previousPeriod]);
 
-  // Mini-Componentes para tarjetas
   const CustomKpiCard = ({ title, value, icon: Icon, trend, trendText, trendType }: any) => (
     <div className="bg-card p-6 rounded-xl border shadow-sm flex flex-col justify-between">
       <div className="flex justify-between items-start mb-4">
@@ -612,6 +805,53 @@ export default function Index() {
   return (
     <div className="min-h-screen bg-background">
       
+      {/* MODAL DE CONEXIÓN A GOOGLE SHEETS */}
+      {showSheetModal && (
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-card rounded-xl shadow-xl w-full max-w-md border p-6">
+            <h3 className="text-lg font-bold flex items-center gap-2 mb-2 text-foreground">
+              <Link className="w-5 h-5 text-primary" />
+              Conectar con Google Sheets
+            </h3>
+            <p className="text-sm text-muted-foreground mb-4">
+              Ve a tu documento de Google Sheets, haz clic en <strong>Archivo {'>'} Compartir {'>'} Publicar en la web</strong>. Selecciona la hoja, elige el formato <strong>CSV</strong>, copia el enlace y pégalo aquí.
+            </p>
+            
+            <input 
+              type="text" 
+              className="w-full bg-background border rounded-lg px-3 py-2 text-sm mb-4 text-foreground focus:ring-2 focus:ring-primary/50 outline-none"
+              placeholder="https://docs.google.com/spreadsheets/d/e/2PACX.../pub?output=csv"
+              value={sheetUrl}
+              onChange={e => setSheetUrl(e.target.value)}
+            />
+
+            {errorMsg && (
+              <div className="bg-rose-50 border border-rose-100 text-rose-600 text-xs p-3 rounded-lg mb-4 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <p>{errorMsg}</p>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-3 mt-6">
+              <button 
+                onClick={() => setShowSheetModal(false)} 
+                className="px-4 py-2 text-sm font-semibold text-muted-foreground hover:bg-secondary rounded-lg transition-colors"
+              >
+                Cancelar
+              </button>
+              <button 
+                onClick={() => syncWithGoogleSheets(sheetUrl)} 
+                disabled={!sheetUrl || isLoading}
+                className="px-4 py-2 text-sm font-semibold bg-primary hover:bg-primary/90 text-primary-foreground rounded-lg flex items-center gap-2 disabled:opacity-50 transition-colors shadow-sm"
+              >
+                {isLoading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Target className="w-4 h-4" />}
+                Sincronizar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Header Fijo */}
       <header className="border-b bg-card px-6 py-4 sticky top-0 z-20">
         <div className="mx-auto flex max-w-7xl items-center justify-between">
@@ -621,39 +861,76 @@ export default function Index() {
             </div>
             <div>
               <h1 className="text-lg font-bold text-foreground">Panel de Métricas</h1>
-              <p className="text-xs text-muted-foreground">Seguimiento Financiero y Operativo</p>
+              <p className="text-xs text-muted-foreground hidden sm:block">Seguimiento Financiero y Operativo</p>
             </div>
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-2 sm:gap-4">
             <input type="file" accept=".csv" ref={fileInputRef} className="hidden" onChange={handleFileUpload} />
+            
+            {sheetUrl && isUsingRealData && (
+              <button 
+                onClick={() => syncWithGoogleSheets(sheetUrl)}
+                disabled={isLoading}
+                title="Sincronizar datos de Google Sheets"
+                className="flex items-center justify-center p-2 sm:px-4 sm:py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-sm font-semibold transition-colors shadow-sm disabled:opacity-50"
+              >
+                <RefreshCw className={`w-4 h-4 sm:mr-2 ${isLoading ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline">Actualizar</span>
+              </button>
+            )}
+
+            <button 
+              onClick={() => setShowSheetModal(true)}
+              className="flex items-center justify-center p-2 sm:px-4 sm:py-2 bg-secondary hover:bg-secondary/80 text-secondary-foreground rounded-lg text-sm font-semibold transition-colors shadow-sm"
+            >
+              <Link className="w-4 h-4 sm:mr-2" />
+              <span className="hidden sm:inline">{sheetUrl ? 'Configurar URL' : 'Conectar Sheets'}</span>
+            </button>
+
             <button 
               onClick={() => fileInputRef.current?.click()}
-              className="flex items-center gap-2 bg-primary hover:bg-primary/90 text-primary-foreground px-4 py-2 rounded-lg text-sm font-semibold transition-colors shadow-sm"
+              className="hidden md:flex items-center gap-2 bg-transparent hover:bg-secondary border border-border text-foreground px-4 py-2 rounded-lg text-sm font-semibold transition-colors shadow-sm"
             >
               <Upload className="w-4 h-4" />
-              <span className="hidden sm:inline">Cargar CSV</span>
+              <span>Subir Archivo</span>
             </button>
-            <span className="rounded-full bg-secondary px-3 py-1 text-xs font-medium text-secondary-foreground">
-              Admin
-            </span>
           </div>
         </div>
       </header>
 
-      {/* Content */}
       <main className="mx-auto max-w-7xl space-y-6 p-6">
         
         {!isUsingRealData && (
-          <div className="bg-amber-50 border border-amber-200 p-4 rounded-xl flex items-center gap-3 text-amber-800">
-            <AlertTriangle className="w-5 h-5 text-amber-500" />
-            <div className="text-sm">
-              <span className="font-bold">Modo de espera:</span> Haz clic en "Cargar CSV" para visualizar las métricas reales.
+          <div className="bg-blue-50 border border-blue-200 p-6 rounded-xl flex flex-col md:flex-row items-center justify-between gap-4 text-blue-900 shadow-sm">
+            <div className="flex items-start gap-4">
+              <div className="p-3 bg-blue-100 rounded-full shrink-0">
+                <Target className="w-6 h-6 text-blue-600" />
+              </div>
+              <div>
+                <h3 className="text-lg font-bold">¡Bienvenido al Panel Inteligente!</h3>
+                <p className="text-sm mt-1 text-blue-800">
+                  Actualmente estás viendo datos de demostración. Para conectar tu propia base de datos, haz clic en <strong>Conectar Sheets</strong> en la parte superior y pega el enlace CSV de tu hoja de cálculo. Alternativamente, puedes subir tu archivo manualmente.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-3 w-full md:w-auto">
+              <button 
+                onClick={() => fileInputRef.current?.click()}
+                className="whitespace-nowrap px-6 py-2.5 bg-white border border-blue-200 hover:bg-blue-50 text-blue-700 font-bold rounded-lg shadow-sm transition-colors"
+              >
+                Subir Archivo
+              </button>
+              <button 
+                onClick={() => setShowSheetModal(true)}
+                className="whitespace-nowrap px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg shadow transition-colors"
+              >
+                Conectar mi Data
+              </button>
             </div>
           </div>
         )}
 
-        {/* NUEVO PANEL: ACUMULADO GLOBAL (YTD) */}
         {isUsingRealData && (
           <div className="bg-primary/5 border border-primary/10 rounded-xl p-5 shadow-sm">
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-6 gap-4">
@@ -715,7 +992,6 @@ export default function Index() {
           </div>
         )}
 
-        {/* ENCABEZADO Y FILTRO PARA OPERACIÓN MENSUAL */}
         {isUsingRealData && (
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mt-10 mb-2 gap-4 border-b pb-4">
              <div>
@@ -739,456 +1015,540 @@ export default function Index() {
           </div>
         )}
 
-        {/* Tarjetas KPI MENSUALES */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
-            <CustomKpiCard 
-              title="Valor Real USD (Mensual)" value={formatCurrency(totalIngresos)} icon={DollarSign}
-              trend={`${Math.abs(diffIngresosPorcentaje).toFixed(1)}%`} trendType={diffIngresos >= 0 ? 'up' : 'down'} trendText={`vs ${previousPeriod ? formatPeriodLabel(previousPeriod) : 'mes anterior'}`}
-            />
-            <CustomKpiCard 
-              title="Margen Promedio (Mensual)" value={`${margenPromedio.toFixed(1)}%`} icon={TrendingUp}
-              trend={`${Math.abs(diffMargen).toFixed(1)}%`} trendType={diffMargen >= 0 ? 'up' : 'down'} trendText={`vs ${previousPeriod ? formatPeriodLabel(previousPeriod) : 'mes anterior'}`}
-            />
-            <CustomKpiCard 
-              title="Costo No Reconocido" value={formatCurrency(totalCostoNoReconocido)} icon={TrendingDown}
-              trend="Novedades" trendType="down" trendText="Vacaciones / Incapacidades"
-            />
-            <CustomKpiCard 
-              title="Headcount Total" value={headcountTotal} icon={Users}
-              trend="Personas" trendType="up" trendText="Facturables y Únicos"
-            />
-        </div>
-
-        {/* BARRA DE FILTROS (FilterBar - Para análisis mensual/Pestañas) */}
-        <div className="bg-card p-4 rounded-xl border shadow-sm flex flex-col md:flex-row gap-4 items-center justify-between">
-          <div className="flex items-center gap-2 w-full md:w-auto">
-            <Filter className="w-4 h-4 text-muted-foreground hidden md:block" />
-            <span className="text-sm font-semibold text-foreground hidden md:block">Filtros:</span>
-            
-            <select className="bg-secondary/30 border text-sm rounded-lg px-3 py-2 outline-none w-full md:w-auto" value={filterCoe} onChange={e => setFilterCoe(e.target.value)}>
-              <option value="Todos">Todos los COE</option>
-              {uniqueCOEs.map((c: any) => <option key={c} value={c}>{c}</option>)}
-            </select>
-            
-            <select className="bg-secondary/30 border text-sm rounded-lg px-3 py-2 outline-none w-full md:w-auto" value={filterRol} onChange={e => setFilterRol(e.target.value)}>
-              <option value="Todos">Todos los Roles</option>
-              {uniqueRoles.map((r: any) => <option key={r} value={r}>{r}</option>)}
-            </select>
-            
-            <select className="bg-secondary/30 border text-sm rounded-lg px-3 py-2 outline-none w-full md:w-auto" value={filterSeniority} onChange={e => setFilterSeniority(e.target.value)}>
-              <option value="Todos">Todos (Seniority)</option>
-              {uniqueSeniorities.map((s: any) => <option key={s} value={s}>{s}</option>)}
-            </select>
+        {isUsingRealData && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
+              <CustomKpiCard 
+                title="Valor Real USD (Mensual)" value={formatCurrency(totalIngresos)} icon={DollarSign}
+                trend={`${Math.abs(diffIngresosPorcentaje).toFixed(1)}%`} trendType={diffIngresos >= 0 ? 'up' : 'down'} trendText={`vs ${previousPeriod ? formatPeriodLabel(previousPeriod) : 'mes anterior'}`}
+              />
+              <CustomKpiCard 
+                title="Margen Promedio (Mensual)" value={`${margenPromedio.toFixed(1)}%`} icon={TrendingUp}
+                trend={`${Math.abs(diffMargen).toFixed(1)}%`} trendType={diffMargen >= 0 ? 'up' : 'down'} trendText={`vs ${previousPeriod ? formatPeriodLabel(previousPeriod) : 'mes anterior'}`}
+              />
+              <CustomKpiCard 
+                title="Costo No Reconocido" value={formatCurrency(totalCostoNoReconocido)} icon={TrendingDown}
+                trend="Novedades" trendType="down" trendText="Vacaciones / Incapacidades"
+              />
+              <CustomKpiCard 
+                title="Headcount Total" value={headcountTotal} icon={Users}
+                trend="Personas" trendType="up" trendText="Facturables y Únicos"
+              />
           </div>
+        )}
 
-          <div className="relative w-full md:w-64">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-            <input 
-              type="text" 
-              placeholder="Buscar persona..." 
-              className="w-full bg-secondary/30 border text-sm rounded-lg pl-9 pr-4 py-2 outline-none focus:ring-2 focus:ring-primary/20"
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-            />
+        {isUsingRealData && (
+          <div className="bg-card p-4 rounded-xl border shadow-sm flex flex-col md:flex-row gap-4 items-center justify-between">
+            <div className="flex items-center gap-2 w-full md:w-auto">
+              <Filter className="w-4 h-4 text-muted-foreground hidden md:block" />
+              <span className="text-sm font-semibold text-foreground hidden md:block">Filtros:</span>
+              
+              <select className="bg-secondary/30 border text-sm rounded-lg px-3 py-2 outline-none w-full md:w-auto" value={filterCoe} onChange={e => setFilterCoe(e.target.value)}>
+                <option value="Todos">Todos los COE</option>
+                {uniqueCOEs.map((c: any) => <option key={c} value={c}>{c}</option>)}
+              </select>
+              
+              <select className="bg-secondary/30 border text-sm rounded-lg px-3 py-2 outline-none w-full md:w-auto" value={filterRol} onChange={e => setFilterRol(e.target.value)}>
+                <option value="Todos">Todos los Roles</option>
+                {uniqueRoles.map((r: any) => <option key={r} value={r}>{r}</option>)}
+              </select>
+              
+              <select className="bg-secondary/30 border text-sm rounded-lg px-3 py-2 outline-none w-full md:w-auto" value={filterSeniority} onChange={e => setFilterSeniority(e.target.value)}>
+                <option value="Todos">Todos (Seniority)</option>
+                {uniqueSeniorities.map((s: any) => <option key={s} value={s}>{s}</option>)}
+              </select>
+            </div>
+
+            <div className="relative w-full md:w-64">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+              <input 
+                type="text" 
+                placeholder="Buscar persona..." 
+                className="w-full bg-secondary/30 border text-sm rounded-lg pl-9 pr-4 py-2 outline-none focus:ring-2 focus:ring-primary/20"
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+              />
+            </div>
           </div>
-        </div>
+        )}
 
-        {/* SISTEMA DE PESTAÑAS */}
-        <Tabs defaultValue="people" className="space-y-4">
-          <TabsList className="grid w-full grid-cols-4 bg-muted/50 p-1">
-            <TabsTrigger value="people" className="gap-1.5 text-xs data-[state=active]:bg-background data-[state=active]:shadow-sm">
-              <Users className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Estado del Personal</span>
-              <span className="sm:hidden">Personal</span>
-            </TabsTrigger>
-            <TabsTrigger value="margin" className="gap-1.5 text-xs data-[state=active]:bg-background data-[state=active]:shadow-sm">
-              <TrendingUp className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Margen e Ingresos</span>
-              <span className="sm:hidden">Margen</span>
-            </TabsTrigger>
-            <TabsTrigger value="weekly" className="gap-1.5 text-xs data-[state=active]:bg-background data-[state=active]:shadow-sm">
-              <Clock className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Análisis Semanal</span>
-              <span className="sm:hidden">Semanal</span>
-            </TabsTrigger>
-            <TabsTrigger value="nonrec" className="gap-1.5 text-xs data-[state=active]:bg-background data-[state=active]:shadow-sm">
-              <AlertTriangle className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Costos No Reconocidos</span>
-              <span className="sm:hidden">No Rec.</span>
-            </TabsTrigger>
-          </TabsList>
+        {isUsingRealData && (
+          <Tabs defaultValue="people" className="space-y-4">
+            <TabsList className="grid w-full grid-cols-4 bg-muted/50 p-1">
+              <TabsTrigger value="people" className="gap-1.5 text-xs data-[state=active]:bg-background data-[state=active]:shadow-sm">
+                <Users className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Estado del Personal</span>
+                <span className="sm:hidden">Personal</span>
+              </TabsTrigger>
+              <TabsTrigger value="margin" className="gap-1.5 text-xs data-[state=active]:bg-background data-[state=active]:shadow-sm">
+                <TrendingUp className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Margen</span>
+                <span className="sm:hidden">Margen</span>
+              </TabsTrigger>
+              <TabsTrigger value="weekly" className="gap-1.5 text-xs data-[state=active]:bg-background data-[state=active]:shadow-sm">
+                <Clock className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Trazabilidad y Log</span>
+                <span className="sm:hidden">Log</span>
+              </TabsTrigger>
+              <TabsTrigger value="nonrec" className="gap-1.5 text-xs data-[state=active]:bg-background data-[state=active]:shadow-sm">
+                <AlertTriangle className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Costos No Reconocidos</span>
+                <span className="sm:hidden">No Rec.</span>
+              </TabsTrigger>
+            </TabsList>
 
-          {/* TAB 1: ESTADO DEL PERSONAL */}
-          <TabsContent value="people" className="space-y-6">
-            
-            {/* BLOQUE 1: TENDENCIAS (Line Chart + Bar Chart) */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* TAB 1: ESTADO DEL PERSONAL */}
+            <TabsContent value="people" className="space-y-6">
               
-              {/* Evolución Headcount (Más espacio visual) */}
-              <div className="bg-card p-6 rounded-xl border shadow-sm">
-                <div className="mb-6">
-                  <h3 className="text-base font-bold text-foreground">Evolución Headcount</h3>
-                  <p className="text-xs text-muted-foreground mt-1">Personas facturables confirmadas por periodo</p>
-                </div>
-                <div className="h-[280px]">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={historyData} margin={{ top: 5, right: 10, bottom: 5, left: -20 }}>
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0"/>
-                      <XAxis dataKey="periodo" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} dy={10} tickFormatter={(tick) => formatPeriodLabel(tick)} />
-                      <YAxis axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} />
-                      <RechartsTooltip labelFormatter={(label) => formatPeriodLabel(label as string)} contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }} />
-                      <Line type="monotone" dataKey="perfiles" stroke="#3B82F6" strokeWidth={3} dot={{ r: 4, strokeWidth: 2, fill: '#fff' }} activeDot={{ r: 6 }} name="Facturables" />
-                    </LineChart>
-                  </ResponsiveContainer>
-                </div>
-              </div>
-
-              {/* Nuevos Ingresos por Mes (Nuevo BarChart) */}
-              <div className="bg-card p-6 rounded-xl border shadow-sm">
-                <div className="mb-6">
-                  <h3 className="text-base font-bold text-foreground">Ingresos por Mes</h3>
-                  <p className="text-xs text-muted-foreground mt-1">Nuevas incorporaciones confirmadas (histórico)</p>
-                </div>
-                <div className="h-[280px]">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={newHiresHistoryData} margin={{ top: 5, right: 10, bottom: 5, left: -20 }}>
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
-                      <XAxis dataKey="periodo" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} dy={10} tickFormatter={(tick) => formatPeriodLabel(tick)} />
-                      <YAxis axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} />
-                      <RechartsTooltip labelFormatter={(label) => formatPeriodLabel(label as string)} contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }} cursor={{fill: '#F1F5F9'}} />
-                      <Bar dataKey="nuevosIngresos" fill="#10b981" radius={[4, 4, 0, 0]} maxBarSize={40} name="Nuevos Ingresos" />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              </div>
-
-            </div>
-
-            {/* BLOQUE 2: DISTRIBUCIONES (Las 3 Donas) */}
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-              
-              {/* Distribución COE */}
-              <div className="bg-card p-6 rounded-xl border shadow-sm flex flex-col">
-                <h3 className="text-base font-bold text-foreground mb-2">Distribución por COE</h3>
-                <div className="flex-1 min-h-[180px] relative">
-                  {coeDistribution.length > 0 ? (
-                    <>
-                      <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                        <span className="text-2xl font-bold text-foreground">{coeDistribution.reduce((a, b: any) => a + b.value, 0)}</span>
-                      </div>
-                      <ResponsiveContainer width="100%" height="100%">
-                        <PieChart>
-                          <Pie data={coeDistribution} innerRadius={55} outerRadius={75} paddingAngle={2} dataKey="value" stroke="none">
-                            {coeDistribution.map((entry, index) => <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />)}
-                          </Pie>
-                          <RechartsTooltip contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0' }}/>
-                        </PieChart>
-                      </ResponsiveContainer>
-                    </>
-                  ) : (<div className="flex items-center justify-center h-full text-sm text-muted-foreground">Sin datos</div>)}
-                </div>
-                <div className="grid grid-cols-2 gap-2 mt-2 max-h-[100px] overflow-y-auto pr-1">
-                  {coeDistribution.map((entry: any, idx) => (
-                    <div key={idx} className="flex items-center justify-between text-xs bg-secondary/20 p-1.5 rounded-md">
-                      <div className="flex items-center gap-1.5 overflow-hidden">
-                        <div className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: COLORS[idx % COLORS.length] }}></div>
-                        <span className="text-muted-foreground truncate" title={entry.name}>{entry.name}</span>
-                      </div>
-                      <span className="font-bold text-foreground ml-1">{entry.value}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Distribución Seniority */}
-              <div className="bg-card p-6 rounded-xl border shadow-sm flex flex-col">
-                <h3 className="text-base font-bold text-foreground mb-2">Distribución Seniority</h3>
-                <div className="flex-1 min-h-[180px] relative">
-                  {seniorityDistribution.length > 0 ? (
-                    <>
-                      <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                        <span className="text-2xl font-bold text-foreground">{seniorityDistribution.reduce((a, b: any) => a + b.value, 0)}</span>
-                      </div>
-                      <ResponsiveContainer width="100%" height="100%">
-                        <PieChart>
-                          <Pie data={seniorityDistribution} innerRadius={55} outerRadius={75} paddingAngle={2} dataKey="value" stroke="none">
-                            {seniorityDistribution.map((entry, index) => <Cell key={`cell-${index}`} fill={COLORS[(index + 3) % COLORS.length]} />)}
-                          </Pie>
-                          <RechartsTooltip contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0' }}/>
-                        </PieChart>
-                      </ResponsiveContainer>
-                    </>
-                  ) : (<div className="flex items-center justify-center h-full text-sm text-muted-foreground">Sin datos</div>)}
-                </div>
-                <div className="grid grid-cols-2 gap-2 mt-2 max-h-[100px] overflow-y-auto pr-1">
-                  {seniorityDistribution.map((entry: any, idx) => (
-                    <div key={idx} className="flex items-center justify-between text-xs bg-secondary/20 p-1.5 rounded-md">
-                      <div className="flex items-center gap-1.5 overflow-hidden">
-                        <div className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: COLORS[(idx + 3) % COLORS.length] }}></div>
-                        <span className="text-muted-foreground truncate" title={entry.name}>{entry.name}</span>
-                      </div>
-                      <span className="font-bold text-foreground ml-1">{entry.value}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Nueva Dona: Distribución por Rol */}
-              <div className="bg-card p-6 rounded-xl border shadow-sm flex flex-col">
-                <h3 className="text-base font-bold text-foreground mb-2">Distribución por Rol</h3>
-                <div className="flex-1 min-h-[180px] relative">
-                  {roleDistribution.length > 0 ? (
-                    <>
-                      <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                        <span className="text-2xl font-bold text-foreground">{roleDistribution.reduce((a, b: any) => a + b.value, 0)}</span>
-                      </div>
-                      <ResponsiveContainer width="100%" height="100%">
-                        <PieChart>
-                          <Pie data={roleDistribution} innerRadius={55} outerRadius={75} paddingAngle={2} dataKey="value" stroke="none">
-                            {roleDistribution.map((entry, index) => <Cell key={`cell-${index}`} fill={COLORS[(index + 1) % COLORS.length]} />)}
-                          </Pie>
-                          <RechartsTooltip contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0' }}/>
-                        </PieChart>
-                      </ResponsiveContainer>
-                    </>
-                  ) : (<div className="flex items-center justify-center h-full text-sm text-muted-foreground">Sin datos</div>)}
-                </div>
-                <div className="grid grid-cols-2 gap-2 mt-2 max-h-[100px] overflow-y-auto pr-1">
-                  {roleDistribution.map((entry: any, idx) => (
-                    <div key={idx} className="flex items-center justify-between text-xs bg-secondary/20 p-1.5 rounded-md">
-                      <div className="flex items-center gap-1.5 overflow-hidden">
-                        <div className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: COLORS[(idx + 1) % COLORS.length] }}></div>
-                        <span className="text-muted-foreground truncate" title={entry.name}>{entry.name}</span>
-                      </div>
-                      <span className="font-bold text-foreground ml-1">{entry.value}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-            </div>
-
-            {/* BLOQUE 3: LISTADOS (Nuevos Ingresos y Proyectados) */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              
-              <div className="bg-card rounded-xl border shadow-sm overflow-hidden flex flex-col max-h-[300px]">
-                <div className="px-6 py-4 border-b flex items-center justify-between bg-blue-50/30">
-                  <h3 className="text-sm font-bold flex items-center gap-2 text-blue-700">
-                    <UserPlus className="w-4 h-4" /> Detalle Nuevos Ingresos ({formatPeriodLabel(selectedPeriod)})
-                  </h3>
-                  <span className="bg-blue-100 text-blue-700 text-xs font-bold px-2 py-0.5 rounded-full">{nuevosIngresos.length}</span>
-                </div>
-                <div className="overflow-auto">
-                  <table className="w-full text-sm text-left">
-                    <tbody className="divide-y">
-                      {nuevosIngresos.map((p, i) => (
-                        <tr key={i} className="hover:bg-muted/30">
-                          <td className="px-6 py-3 font-semibold text-foreground">
-                            {p.nombre}
-                            {analizarObservacionIngreso(p.observacion) && (
-                              <p className="text-[10px] text-muted-foreground font-normal mt-0.5 truncate max-w-[250px]" title={p.observacion}>
-                                Obs: {p.observacion}
-                              </p>
-                            )}
-                          </td>
-                          <td className="px-6 py-3 text-muted-foreground text-xs">{p.rol}</td>
-                          <td className="px-6 py-3 text-right"><span className="px-2 py-1 bg-secondary rounded text-xs">{p.coe}</span></td>
-                        </tr>
-                      ))}
-                      {nuevosIngresos.length === 0 && <tr><td colSpan={3} className="px-6 py-4 text-center text-muted-foreground">No hay ingresos nuevos registrados en {formatPeriodLabel(selectedPeriod)}.</td></tr>}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              <div className="bg-card rounded-xl border shadow-sm overflow-hidden flex flex-col max-h-[300px]">
-                <div className="px-6 py-4 border-b flex items-center justify-between bg-amber-50/30">
-                  <h3 className="text-sm font-bold flex items-center gap-2 text-amber-700">
-                    <Clock4 className="w-4 h-4" /> Próximos a Ingresar (Proyectados)
-                  </h3>
-                  <span className="bg-amber-100 text-amber-700 text-xs font-bold px-2 py-0.5 rounded-full">{proyectadosList.length}</span>
-                </div>
-                <div className="overflow-auto">
-                  <table className="w-full text-sm text-left">
-                    <tbody className="divide-y">
-                      {proyectadosList.map((p, i) => (
-                        <tr key={i} className="hover:bg-muted/30">
-                          <td className="px-6 py-3 font-semibold text-foreground">{p.nombre || 'TBD'}</td>
-                          <td className="px-6 py-3 text-muted-foreground text-xs">{p.rol}</td>
-                          <td className="px-6 py-3 text-right"><span className="px-2 py-1 bg-secondary rounded text-xs text-amber-600 font-medium">Proyectado</span></td>
-                        </tr>
-                      ))}
-                      {proyectadosList.length === 0 && <tr><td colSpan={3} className="px-6 py-4 text-center text-muted-foreground">No hay proyecciones registradas.</td></tr>}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-            </div>
-          </TabsContent>
-
-          {/* TAB 2: MARGEN E INGRESOS */}
-          <TabsContent value="margin" className="space-y-6">
-            <div className="bg-card p-6 rounded-xl border shadow-sm">
-              <h3 className="text-base font-bold text-foreground mb-6">Margen por Rol (Facturables)</h3>
-              <div className="h-[280px]">
-                {margenPorRol.length > 0 ? (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={margenPorRol} margin={{ top: 0, right: 0, left: -20, bottom: 0 }}>
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
-                      <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} dy={10} />
-                      <YAxis axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} />
-                      <RechartsTooltip cursor={{fill: '#F1F5F9'}} contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)', padding: '12px', fontWeight: 600 }} />
-                      <Bar dataKey="Margen" fill="#3B82F6" radius={[4, 4, 0, 0]} maxBarSize={40} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                ) : (
-                  <div className="flex items-center justify-center h-full text-sm text-muted-foreground">Sin datos de margen</div>
-                )}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <div className="bg-card rounded-xl border shadow-sm overflow-hidden flex flex-col">
-                <div className="px-6 py-4 border-b flex items-center justify-between bg-emerald-50/30">
-                  <h3 className="text-sm font-bold flex items-center gap-2 text-emerald-700">
-                    <TrendingUp className="w-4 h-4" /> Top Performers (Mejores Márgenes)
-                  </h3>
-                </div>
-                <div className="overflow-auto max-h-[300px]">
-                  <table className="w-full text-sm text-left">
-                    <thead className="bg-muted/50 text-muted-foreground text-xs uppercase tracking-wider sticky top-0">
-                      <tr>
-                        <th className="px-6 py-3 font-semibold">Profesional</th>
-                        <th className="px-6 py-3 font-semibold text-right">Margen</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y">
-                      {top5Márgenes.map((p, i) => (
-                        <tr key={i} className="hover:bg-muted/30 transition-colors">
-                          <td className="px-6 py-3">
-                            <div className="flex items-center gap-3">
-                              <div className="w-8 h-8 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold text-xs shrink-0">{getInitials(p.nombre)}</div>
-                              <div className="min-w-0">
-                                <p className="font-bold text-foreground truncate" title={p.nombre}>{p.nombre}</p>
-                                <p className="text-xs text-muted-foreground truncate">{p.rol}</p>
-                              </div>
-                            </div>
-                          </td>
-                          <td className="px-6 py-3 text-right">
-                            <span className="px-2.5 py-1 rounded-md text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-100">{p.margen}%</span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-               <div className="bg-card rounded-xl border shadow-sm overflow-hidden flex flex-col">
-                <div className="px-6 py-4 border-b flex items-center justify-between bg-rose-50/30">
-                  <h3 className="text-sm font-bold flex items-center gap-2 text-rose-700">
-                    <TrendingDown className="w-4 h-4" /> Requieren Atención (Peores Márgenes)
-                  </h3>
-                </div>
-                <div className="overflow-auto max-h-[300px]">
-                  <table className="w-full text-sm text-left">
-                    <thead className="bg-muted/50 text-muted-foreground text-xs uppercase tracking-wider sticky top-0">
-                      <tr>
-                        <th className="px-6 py-3 font-semibold">Profesional</th>
-                        <th className="px-6 py-3 font-semibold text-right">Margen</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y">
-                      {bottom5Márgenes.map((p, i) => (
-                        <tr key={i} className="hover:bg-muted/30 transition-colors">
-                          <td className="px-6 py-3">
-                            <div className="flex items-center gap-3">
-                              <div className="w-8 h-8 rounded-full bg-rose-100 text-rose-700 flex items-center justify-center font-bold text-xs shrink-0">{getInitials(p.nombre)}</div>
-                              <div className="min-w-0">
-                                <p className="font-bold text-foreground truncate" title={p.nombre}>{p.nombre}</p>
-                                <p className="text-xs text-muted-foreground truncate">{p.rol}</p>
-                              </div>
-                            </div>
-                          </td>
-                          <td className="px-6 py-3 text-right">
-                            <span className="px-2.5 py-1 rounded-md text-xs font-bold bg-rose-50 text-rose-700 border border-rose-100">{p.margen}%</span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
-          </TabsContent>
-
-          {/* TAB 3: CAMBIOS SEMANALES E INSIGHTS */}
-          <TabsContent value="weekly">
-            <div className="bg-card p-6 rounded-xl border shadow-sm">
-              <h3 className="text-base font-bold text-foreground mb-4 flex items-center gap-2">
-                <AlertCircle className="w-5 h-5 text-primary" /> Motor de Variaciones (Insights)
-              </h3>
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {insights.map((insight: any, idx) => (
-                  <div key={idx} className={`flex items-start gap-3 p-4 rounded-xl border ${
-                    insight.type === 'positive' ? 'bg-emerald-50 border-emerald-100 text-emerald-800' :
-                    insight.type === 'negative' ? 'bg-rose-50 border-rose-100 text-rose-800' :
-                    'bg-slate-50 border-slate-200 text-slate-700'
-                  }`}>
-                    {insight.type === 'positive' && <ArrowUpRight className="w-5 h-5 mt-0.5 shrink-0" />}
-                    {insight.type === 'negative' && <ArrowDownRight className="w-5 h-5 mt-0.5 shrink-0" />}
-                    {insight.type === 'info' && <AlertCircle className="w-5 h-5 mt-0.5 shrink-0 text-slate-400" />}
-                    <span className="text-sm font-medium leading-relaxed">{insight.text}</span>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                
+                <div className="bg-card p-6 rounded-xl border shadow-sm">
+                  <div className="mb-6">
+                    <h3 className="text-base font-bold text-foreground">Evolución Headcount</h3>
+                    <p className="text-xs text-muted-foreground mt-1">Personas facturables confirmadas por periodo</p>
                   </div>
-                ))}
+                  <div className="h-[280px]">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <LineChart data={historyData} margin={{ top: 5, right: 10, bottom: 5, left: -20 }}>
+                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0"/>
+                        <XAxis dataKey="periodo" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} dy={10} tickFormatter={(tick) => formatPeriodLabel(tick)} />
+                        <YAxis axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} />
+                        <RechartsTooltip labelFormatter={(label) => formatPeriodLabel(label as string)} contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }} />
+                        <Line type="monotone" dataKey="perfiles" stroke="#3B82F6" strokeWidth={3} dot={{ r: 4, strokeWidth: 2, fill: '#fff' }} activeDot={{ r: 6 }} name="Facturables" />
+                      </LineChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+
+                <div className="bg-card p-6 rounded-xl border shadow-sm">
+                  <div className="mb-6">
+                    <h3 className="text-base font-bold text-foreground">Ingresos por Mes</h3>
+                    <p className="text-xs text-muted-foreground mt-1">Nuevas incorporaciones confirmadas (histórico)</p>
+                  </div>
+                  <div className="h-[280px]">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={newHiresHistoryData} margin={{ top: 5, right: 10, bottom: 5, left: -20 }}>
+                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                        <XAxis dataKey="periodo" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} dy={10} tickFormatter={(tick) => formatPeriodLabel(tick)} />
+                        <YAxis axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} />
+                        <RechartsTooltip labelFormatter={(label) => formatPeriodLabel(label as string)} contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }} cursor={{fill: '#F1F5F9'}} />
+                        <Bar dataKey="nuevosIngresos" fill="#10b981" radius={[4, 4, 0, 0]} maxBarSize={40} name="Nuevos Ingresos" />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+
               </div>
-            </div>
-          </TabsContent>
 
-          {/* TAB 4: COSTOS NO RECONOCIDOS */}
-          <TabsContent value="nonrec">
-            <div className="bg-card rounded-xl border shadow-sm overflow-hidden">
-               <div className="px-6 py-5 border-b bg-muted/20">
-                  <h3 className="text-base font-bold text-foreground">Detalle de Costos No Reconocidos</h3>
-                  <p className="text-xs text-muted-foreground mt-1">Recursos consolidados con afectaciones en facturación.</p>
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                
+                <div className="bg-card p-6 rounded-xl border shadow-sm flex flex-col">
+                  <h3 className="text-base font-bold text-foreground mb-2">Distribución por COE</h3>
+                  <div className="flex-1 min-h-[180px] relative">
+                    {coeDistribution.length > 0 ? (
+                      <>
+                        <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                          <span className="text-2xl font-bold text-foreground">{coeDistribution.reduce((a, b: any) => a + b.value, 0)}</span>
+                        </div>
+                        <ResponsiveContainer width="100%" height="100%">
+                          <PieChart>
+                            <Pie data={coeDistribution} innerRadius={55} outerRadius={75} paddingAngle={2} dataKey="value" stroke="none">
+                              {coeDistribution.map((entry, index) => <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />)}
+                            </Pie>
+                            <RechartsTooltip contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0' }}/>
+                          </PieChart>
+                        </ResponsiveContainer>
+                      </>
+                    ) : (<div className="flex items-center justify-center h-full text-sm text-muted-foreground">Sin datos</div>)}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 mt-2 max-h-[100px] overflow-y-auto pr-1">
+                    {coeDistribution.map((entry: any, idx) => (
+                      <div key={idx} className="flex items-center justify-between text-xs bg-secondary/20 p-1.5 rounded-md">
+                        <div className="flex items-center gap-1.5 overflow-hidden">
+                          <div className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: COLORS[idx % COLORS.length] }}></div>
+                          <span className="text-muted-foreground truncate" title={entry.name}>{entry.name}</span>
+                        </div>
+                        <span className="font-bold text-foreground ml-1">{entry.value}</span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm text-left">
-                    <thead className="bg-muted/50 text-muted-foreground text-xs uppercase tracking-wider">
-                      <tr>
-                        <th className="px-6 py-4 font-semibold">Recurso / Rol</th>
-                        <th className="px-6 py-4 font-semibold">Motivo (Tipo Novedad)</th>
-                        <th className="px-6 py-4 font-semibold text-right">Tarifa Perdida</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y">
-                      {costosNoReconocidosConsolidados.map((p: any, i) => (
-                        <tr key={i} className="hover:bg-muted/30 transition-colors">
-                          <td className="px-6 py-4">
-                            <p className="font-bold text-foreground">{p.nombre}</p>
-                            <p className="text-xs text-muted-foreground">{p.rol}</p>
-                          </td>
-                          <td className="px-6 py-4">
-                            <span className="px-2.5 py-1 rounded-md text-xs font-bold bg-amber-50 text-amber-700 border border-amber-100">
-                              {p.tiposAgrupados}
-                            </span>
-                          </td>
-                          <td className="px-6 py-4 text-right font-medium text-rose-600">
-                            {formatCurrency(p.costoTotalPerdido)}
-                          </td>
+
+                <div className="bg-card p-6 rounded-xl border shadow-sm flex flex-col">
+                  <h3 className="text-base font-bold text-foreground mb-2">Distribución Seniority</h3>
+                  <div className="flex-1 min-h-[180px] relative">
+                    {seniorityDistribution.length > 0 ? (
+                      <>
+                        <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                          <span className="text-2xl font-bold text-foreground">{seniorityDistribution.reduce((a, b: any) => a + b.value, 0)}</span>
+                        </div>
+                        <ResponsiveContainer width="100%" height="100%">
+                          <PieChart>
+                            <Pie data={seniorityDistribution} innerRadius={55} outerRadius={75} paddingAngle={2} dataKey="value" stroke="none">
+                              {seniorityDistribution.map((entry, index) => <Cell key={`cell-${index}`} fill={COLORS[(index + 3) % COLORS.length]} />)}
+                            </Pie>
+                            <RechartsTooltip contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0' }}/>
+                          </PieChart>
+                        </ResponsiveContainer>
+                      </>
+                    ) : (<div className="flex items-center justify-center h-full text-sm text-muted-foreground">Sin datos</div>)}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 mt-2 max-h-[100px] overflow-y-auto pr-1">
+                    {seniorityDistribution.map((entry: any, idx) => (
+                      <div key={idx} className="flex items-center justify-between text-xs bg-secondary/20 p-1.5 rounded-md">
+                        <div className="flex items-center gap-1.5 overflow-hidden">
+                          <div className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: COLORS[(idx + 3) % COLORS.length] }}></div>
+                          <span className="text-muted-foreground truncate" title={entry.name}>{entry.name}</span>
+                        </div>
+                        <span className="font-bold text-foreground ml-1">{entry.value}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="bg-card p-6 rounded-xl border shadow-sm flex flex-col">
+                  <h3 className="text-base font-bold text-foreground mb-2">Distribución por Rol</h3>
+                  <div className="flex-1 min-h-[180px] relative">
+                    {roleDistribution.length > 0 ? (
+                      <>
+                        <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                          <span className="text-2xl font-bold text-foreground">{roleDistribution.reduce((a, b: any) => a + b.value, 0)}</span>
+                        </div>
+                        <ResponsiveContainer width="100%" height="100%">
+                          <PieChart>
+                            <Pie data={roleDistribution} innerRadius={55} outerRadius={75} paddingAngle={2} dataKey="value" stroke="none">
+                              {roleDistribution.map((entry, index) => <Cell key={`cell-${index}`} fill={COLORS[(index + 1) % COLORS.length]} />)}
+                            </Pie>
+                            <RechartsTooltip contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0' }}/>
+                          </PieChart>
+                        </ResponsiveContainer>
+                      </>
+                    ) : (<div className="flex items-center justify-center h-full text-sm text-muted-foreground">Sin datos</div>)}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 mt-2 max-h-[100px] overflow-y-auto pr-1">
+                    {roleDistribution.map((entry: any, idx) => (
+                      <div key={idx} className="flex items-center justify-between text-xs bg-secondary/20 p-1.5 rounded-md">
+                        <div className="flex items-center gap-1.5 overflow-hidden">
+                          <div className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: COLORS[(idx + 1) % COLORS.length] }}></div>
+                          <span className="text-muted-foreground truncate" title={entry.name}>{entry.name}</span>
+                        </div>
+                        <span className="font-bold text-foreground ml-1">{entry.value}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                
+                <div className="bg-card rounded-xl border shadow-sm overflow-hidden flex flex-col max-h-[300px]">
+                  <div className="px-6 py-4 border-b flex items-center justify-between bg-blue-50/30">
+                    <h3 className="text-sm font-bold flex items-center gap-2 text-blue-700">
+                      <UserPlus className="w-4 h-4" /> Detalle Nuevos Ingresos ({formatPeriodLabel(selectedPeriod)})
+                    </h3>
+                    <span className="bg-blue-100 text-blue-700 text-xs font-bold px-2 py-0.5 rounded-full">{nuevosIngresos.length}</span>
+                  </div>
+                  <div className="overflow-auto">
+                    <table className="w-full text-sm text-left">
+                      <tbody className="divide-y">
+                        {nuevosIngresos.map((p, i) => (
+                          <tr key={i} className="hover:bg-muted/30">
+                            <td className="px-6 py-3 font-semibold text-foreground">
+                              {p.nombre}
+                              {analizarObservacionIngreso(p.observacion) && (
+                                <p className="text-[10px] text-muted-foreground font-normal mt-0.5 truncate max-w-[250px]" title={p.observacion}>
+                                  Obs: {p.observacion}
+                                </p>
+                              )}
+                            </td>
+                            <td className="px-6 py-3 text-muted-foreground text-xs">{p.rol}</td>
+                            <td className="px-6 py-3 text-right"><span className="px-2 py-1 bg-secondary rounded text-xs">{p.coe}</span></td>
+                          </tr>
+                        ))}
+                        {nuevosIngresos.length === 0 && <tr><td colSpan={3} className="px-6 py-4 text-center text-muted-foreground">No hay ingresos nuevos registrados en {formatPeriodLabel(selectedPeriod)}.</td></tr>}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div className="bg-card rounded-xl border shadow-sm overflow-hidden flex flex-col max-h-[300px]">
+                  <div className="px-6 py-4 border-b flex items-center justify-between bg-amber-50/30">
+                    <h3 className="text-sm font-bold flex items-center gap-2 text-amber-700">
+                      <Clock4 className="w-4 h-4" /> Próximos a Ingresar (Proyectados)
+                    </h3>
+                    <span className="bg-amber-100 text-amber-700 text-xs font-bold px-2 py-0.5 rounded-full">{proyectadosList.length}</span>
+                  </div>
+                  <div className="overflow-auto">
+                    <table className="w-full text-sm text-left">
+                      <tbody className="divide-y">
+                        {proyectadosList.map((p, i) => (
+                          <tr key={i} className="hover:bg-muted/30">
+                            <td className="px-6 py-3 font-semibold text-foreground">{p.nombre || 'TBD'}</td>
+                            <td className="px-6 py-3 text-muted-foreground text-xs">{p.rol}</td>
+                            <td className="px-6 py-3 text-right"><span className="px-2 py-1 bg-secondary rounded text-xs text-amber-600 font-medium">Proyectado</span></td>
+                          </tr>
+                        ))}
+                        {proyectadosList.length === 0 && <tr><td colSpan={3} className="px-6 py-4 text-center text-muted-foreground">No hay proyecciones registradas.</td></tr>}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+              </div>
+            </TabsContent>
+
+            {/* TAB 2: MARGEN E INGRESOS */}
+            <TabsContent value="margin" className="space-y-6">
+              
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                
+                <div className="bg-card p-6 rounded-xl border shadow-sm">
+                  <div className="mb-6">
+                    <h3 className="text-base font-bold text-foreground">Margen por Rol</h3>
+                    <p className="text-xs text-muted-foreground mt-1">Desempeño financiero de perfiles activos</p>
+                  </div>
+                  <div className="h-[280px]">
+                    {margenPorRol.length > 0 ? (
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={margenPorRol} layout="vertical" margin={{ top: 0, right: 30, left: 40, bottom: 0 }}>
+                          <CartesianGrid strokeDasharray="3 3" horizontal={true} vertical={false} stroke="#E2E8F0" />
+                          <XAxis type="number" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} />
+                          <YAxis type="category" dataKey="name" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 11}} width={90} />
+                          <RechartsTooltip cursor={{fill: '#F1F5F9'}} contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)', padding: '12px', fontWeight: 600 }} />
+                          <Bar dataKey="Margen" fill="#3B82F6" radius={[0, 4, 4, 0]} maxBarSize={24} name="Margen Promedio (%)" />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    ) : (
+                      <div className="flex items-center justify-center h-full text-sm text-muted-foreground">Sin datos de margen</div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="bg-card p-6 rounded-xl border shadow-sm">
+                  <div className="mb-6">
+                    <h3 className="text-base font-bold text-foreground">Tendencia General de Margen</h3>
+                    <p className="text-xs text-muted-foreground mt-1">Evolución histórica y proyecciones</p>
+                  </div>
+                  <div className="h-[280px]">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <LineChart data={marginTrendData} margin={{ top: 5, right: 20, bottom: 5, left: -20 }}>
+                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0"/>
+                        <XAxis dataKey="periodoOriginal" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} dy={10} tickFormatter={(tick) => formatPeriodLabel(tick)} />
+                        <YAxis axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} />
+                        <RechartsTooltip labelFormatter={(label) => formatPeriodLabel(label as string)} contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }} />
+                        <Line type="monotone" dataKey="margenHistorico" name="Margen Histórico (%)" stroke="#3B82F6" strokeWidth={3} dot={{ r: 4, strokeWidth: 2, fill: '#fff' }} activeDot={{ r: 6 }} />
+                        <Line type="monotone" dataKey="margenProyectado" name="Margen Proyectado (%)" stroke="#F59E0B" strokeDasharray="5 5" strokeWidth={3} dot={{ r: 4, strokeWidth: 2, fill: '#fff' }} activeDot={{ r: 6 }} />
+                      </LineChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div className="bg-card rounded-xl border shadow-sm overflow-hidden flex flex-col">
+                  <div className="px-6 py-4 border-b flex items-center justify-between bg-emerald-50/30">
+                    <h3 className="text-sm font-bold flex items-center gap-2 text-emerald-700">
+                      <TrendingUp className="w-4 h-4" /> Top Performers (Mejores Márgenes)
+                    </h3>
+                  </div>
+                  <div className="overflow-auto max-h-[300px]">
+                    <table className="w-full text-sm text-left">
+                      <thead className="bg-muted/50 text-muted-foreground text-xs uppercase tracking-wider sticky top-0">
+                        <tr>
+                          <th className="px-6 py-3 font-semibold">Profesional</th>
+                          <th className="px-6 py-3 font-semibold text-right">Margen</th>
                         </tr>
-                      ))}
-                      {costosNoReconocidosConsolidados.length === 0 && (
-                        <tr><td colSpan={3} className="px-6 py-8 text-center text-muted-foreground">No hay costos no reconocidos en este periodo.</td></tr>
-                      )}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody className="divide-y">
+                        {top5Márgenes.map((p, i) => (
+                          <tr key={i} className="hover:bg-muted/30 transition-colors">
+                            <td className="px-6 py-3">
+                              <div className="flex items-center gap-3">
+                                <div className="w-8 h-8 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold text-xs shrink-0">{getInitials(p.nombre)}</div>
+                                <div className="min-w-0">
+                                  <p className="font-bold text-foreground truncate" title={p.nombre}>{p.nombre}</p>
+                                  <p className="text-xs text-muted-foreground truncate">{p.rol}</p>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="px-6 py-3 text-right">
+                              <span className="px-2.5 py-1 rounded-md text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-100">{p.margen}%</span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
-            </div>
-          </TabsContent>
 
-        </Tabs>
+                 <div className="bg-card rounded-xl border shadow-sm overflow-hidden flex flex-col">
+                  <div className="px-6 py-4 border-b flex items-center justify-between bg-rose-50/30">
+                    <h3 className="text-sm font-bold flex items-center gap-2 text-rose-700">
+                      <TrendingDown className="w-4 h-4" /> Requieren Atención (Peores Márgenes)
+                    </h3>
+                  </div>
+                  <div className="overflow-auto max-h-[300px]">
+                    <table className="w-full text-sm text-left">
+                      <thead className="bg-muted/50 text-muted-foreground text-xs uppercase tracking-wider sticky top-0">
+                        <tr>
+                          <th className="px-6 py-3 font-semibold">Profesional</th>
+                          <th className="px-6 py-3 font-semibold text-right">Margen</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y">
+                        {bottom5Márgenes.map((p, i) => (
+                          <tr key={i} className="hover:bg-muted/30 transition-colors">
+                            <td className="px-6 py-3">
+                              <div className="flex items-center gap-3">
+                                <div className="w-8 h-8 rounded-full bg-rose-100 text-rose-700 flex items-center justify-center font-bold text-xs shrink-0">{getInitials(p.nombre)}</div>
+                                <div className="min-w-0">
+                                  <p className="font-bold text-foreground truncate" title={p.nombre}>{p.nombre}</p>
+                                  <p className="text-xs text-muted-foreground truncate">{p.rol}</p>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="px-6 py-3 text-right">
+                              <span className="px-2.5 py-1 rounded-md text-xs font-bold bg-rose-50 text-rose-700 border border-rose-100">{p.margen}%</span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </TabsContent>
+
+            {/* TAB 3: NUEVO - TRAZABILIDAD Y LOG */}
+            <TabsContent value="weekly" className="space-y-6">
+              
+              {/* Sección 1: Alertas del Mes */}
+              <div className="bg-card p-6 rounded-xl border shadow-sm">
+                <h3 className="text-base font-bold text-foreground mb-4 flex items-center gap-2">
+                  <AlertCircle className="w-5 h-5 text-primary" /> Alertas del Mes Actual ({formatPeriodLabel(selectedPeriod)})
+                </h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {insights.map((insight: any, idx) => (
+                    <div key={idx} className={`flex items-start gap-3 p-4 rounded-xl border ${
+                      insight.type === 'positive' ? 'bg-emerald-50 border-emerald-100 text-emerald-800' :
+                      insight.type === 'negative' ? 'bg-rose-50 border-rose-100 text-rose-800' :
+                      'bg-slate-50 border-slate-200 text-slate-700'
+                    }`}>
+                      {insight.type === 'positive' && <ArrowUpRight className="w-5 h-5 mt-0.5 shrink-0" />}
+                      {insight.type === 'negative' && <ArrowDownRight className="w-5 h-5 mt-0.5 shrink-0" />}
+                      {insight.type === 'info' && <AlertCircle className="w-5 h-5 mt-0.5 shrink-0 text-slate-400" />}
+                      <span className="text-sm font-medium leading-relaxed">{insight.text}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Sección 2: Historial de Cambios (Data Diff Engine) */}
+              <div className="bg-card rounded-xl border shadow-sm overflow-hidden flex flex-col">
+                <div className="px-6 py-4 border-b flex items-center justify-between bg-muted/20">
+                  <div>
+                    <h3 className="text-base font-bold text-foreground flex items-center gap-2">
+                      <History className="w-5 h-5 text-indigo-500" /> Registro de Auditoría (Cambios)
+                    </h3>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      El sistema detecta y guarda automáticamente qué ha subido o bajado cada vez que sincronizas los datos.
+                    </p>
+                  </div>
+                  {changeLogs.length > 0 && (
+                    <button 
+                      onClick={clearLogs}
+                      className="text-xs flex items-center gap-1.5 text-muted-foreground hover:text-rose-600 transition-colors px-3 py-1.5 rounded-lg border border-transparent hover:border-rose-200 hover:bg-rose-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Limpiar Log
+                    </button>
+                  )}
+                </div>
+                
+                <div className="p-6">
+                  {changeLogs.length === 0 ? (
+                    <div className="text-center py-8">
+                      <History className="w-12 h-12 text-slate-200 mx-auto mb-3" />
+                      <p className="text-sm font-medium text-slate-500">No hay cambios registrados aún.</p>
+                      <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto">Cuando actualices tu Google Sheets y vuelvas a presionar "Sincronizar", aparecerán aquí las modificaciones detectadas.</p>
+                    </div>
+                  ) : (
+                    <div className="relative border-l-2 border-slate-100 ml-3 space-y-6">
+                      {changeLogs.map((log, i) => (
+                        <div key={log.id || i} className="relative pl-6">
+                          {/* Timeline Dot */}
+                          <div className={`absolute -left-[9px] top-1 w-4 h-4 rounded-full ring-4 ring-white ${
+                            log.type === 'added' ? 'bg-emerald-500' :
+                            log.type === 'removed' ? 'bg-rose-500' :
+                            log.type === 'up' ? 'bg-blue-500' :
+                            log.type === 'down' ? 'bg-amber-500' : 'bg-slate-400'
+                          }`}></div>
+                          
+                          <div className="bg-slate-50 border border-slate-100 p-4 rounded-xl shadow-sm">
+                            <div className="flex items-center justify-between mb-1.5">
+                              <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">{log.date}</span>
+                              <div className="flex items-center gap-1">
+                                {log.type === 'added' && <PlusCircle className="w-4 h-4 text-emerald-500" />}
+                                {log.type === 'removed' && <MinusCircle className="w-4 h-4 text-rose-500" />}
+                                {log.type === 'up' && <TrendingUp className="w-4 h-4 text-blue-500" />}
+                                {log.type === 'down' && <TrendingDown className="w-4 h-4 text-amber-500" />}
+                              </div>
+                            </div>
+                            <p className="text-sm font-medium text-slate-800">{log.msg}</p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+            </TabsContent>
+
+            {/* TAB 4: COSTOS NO RECONOCIDOS */}
+            <TabsContent value="nonrec">
+              <div className="bg-card rounded-xl border shadow-sm overflow-hidden">
+                 <div className="px-6 py-5 border-b bg-muted/20">
+                    <h3 className="text-base font-bold text-foreground">Detalle de Costos No Reconocidos</h3>
+                    <p className="text-xs text-muted-foreground mt-1">Recursos consolidados con afectaciones en facturación.</p>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm text-left">
+                      <thead className="bg-muted/50 text-muted-foreground text-xs uppercase tracking-wider">
+                        <tr>
+                          <th className="px-6 py-4 font-semibold">Recurso / Rol</th>
+                          <th className="px-6 py-4 font-semibold">Motivo (Tipo Novedad)</th>
+                          <th className="px-6 py-4 font-semibold text-right">Tarifa Perdida</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y">
+                        {costosNoReconocidosConsolidados.map((p: any, i) => (
+                          <tr key={i} className="hover:bg-muted/30 transition-colors">
+                            <td className="px-6 py-4">
+                              <p className="font-bold text-foreground">{p.nombre}</p>
+                              <p className="text-xs text-muted-foreground">{p.rol}</p>
+                            </td>
+                            <td className="px-6 py-4">
+                              <span className="px-2.5 py-1 rounded-md text-xs font-bold bg-amber-50 text-amber-700 border border-amber-100">
+                                {p.tiposAgrupados}
+                              </span>
+                            </td>
+                            <td className="px-6 py-4 text-right font-medium text-rose-600">
+                              {formatCurrency(p.costoTotalPerdido)}
+                            </td>
+                          </tr>
+                        ))}
+                        {costosNoReconocidosConsolidados.length === 0 && (
+                          <tr><td colSpan={3} className="px-6 py-8 text-center text-muted-foreground">No hay costos no reconocidos en este periodo.</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+              </div>
+            </TabsContent>
+
+          </Tabs>
+        )}
       </main>
     </div>
   );
