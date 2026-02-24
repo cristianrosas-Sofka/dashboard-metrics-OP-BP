@@ -16,7 +16,7 @@ import {
   BarChart3, Users, TrendingUp, Clock, AlertTriangle, 
   DollarSign, TrendingDown, ArrowUpRight, ArrowDownRight, 
   AlertCircle, Upload, Calendar, Search, Filter, UserPlus, Clock4,
-  Target, BarChart4, Link, RefreshCw, History, Trash2, PlusCircle, MinusCircle
+  Target, BarChart4, Link, RefreshCw, History, CheckCircle, PlusCircle, MinusCircle
 } from "lucide-react";
 import { 
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer,
@@ -75,22 +75,18 @@ const getBaseRole = (rolStr: any) => {
 const analizarObservacionIngreso = (obs: any) => {
   if (!obs) return false;
   const text = String(obs).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
-  
   const keywordMatch = /(ingreso el|ingreso en|nuevo ingreso|fecha de ingreso|por ingreso|dias porque ingreso|ingresa el|ingreso a|ingreso \d)/.test(text);
   const ingresoDiasMatch = text.includes('ingreso') && (text.includes('dias') || text.includes('proporcional'));
-  
   return keywordMatch || ingresoDiasMatch;
 };
 
 const getQuarter = (periodo: string) => {
   if (!periodo) return 'Otro';
   const p = String(periodo).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
-  
   if (p.includes('ene') || p.includes('jan') || p.includes('feb') || p.includes('mar')) return 'Q1';
   if (p.includes('abr') || p.includes('apr') || p.includes('may') || p.includes('jun')) return 'Q2';
   if (p.includes('jul') || p.includes('ago') || p.includes('aug') || p.includes('sep')) return 'Q3';
   if (p.includes('oct') || p.includes('nov') || p.includes('dic') || p.includes('dec')) return 'Q4';
-  
   if (p.includes('q1')) return 'Q1';
   if (p.includes('q2')) return 'Q2';
   if (p.includes('q3')) return 'Q3';
@@ -164,6 +160,8 @@ const formatPeriodLabel = (periodo: string) => {
 
 export default function Index() {
   const [appData, setAppData] = useState<any[]>([]);
+  const [baselineData, setBaselineData] = useState<any[]>([]); // El "Archivo Anterior"
+  
   const [selectedPeriod, setSelectedPeriod] = useState<string>('');
   const [selectedQuarter, setSelectedQuarter] = useState<string>('Todos');
   const [isUsingRealData, setIsUsingRealData] = useState(false);
@@ -174,9 +172,6 @@ export default function Index() {
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  // Historial de Cambios (Data Diff Engine)
-  const [changeLogs, setChangeLogs] = useState<any[]>([]);
-
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Filtros UI
@@ -185,74 +180,22 @@ export default function Index() {
   const [filterSeniority, setFilterSeniority] = useState<string>('Todos');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
-  // Cargar logs al iniciar
+  // --- INICIALIZAR DESDE CACHÉ ---
   useEffect(() => {
-    const savedLogs = localStorage.getItem('dashboard_changelogs');
-    if (savedLogs) {
-      try { setChangeLogs(JSON.parse(savedLogs)); } catch(e) {}
+    const savedBaselineStr = localStorage.getItem('dashboard_snapshot_data');
+    if (savedBaselineStr) {
+      try {
+        const parsed = JSON.parse(savedBaselineStr);
+        setBaselineData(parsed);
+      } catch (e) {}
+    }
+
+    const savedUrl = localStorage.getItem('dashboard_sheet_url');
+    if (savedUrl) {
+      setSheetUrl(savedUrl);
+      syncWithGoogleSheets(savedUrl);
     }
   }, []);
-
-  // --- MOTOR DE TRAZABILIDAD (Compara vieja data vs nueva data) ---
-  const computeDataDiff = (oldData: any[], newData: any[]) => {
-    if (!oldData || oldData.length === 0) return []; // Si es la primera vez que sube, no hay historial que mostrar
-
-    const oldMap = new Map(oldData.map(d => [`${d.nombre}-${d.periodo}`, d]));
-    const newMap = new Map(newData.map(d => [`${d.nombre}-${d.periodo}`, d]));
-    const newChanges: any[] = [];
-    
-    // Obtener hora local para el log
-    const dt = new Date();
-    const timestamp = `${dt.toLocaleDateString('es-ES')} ${dt.toLocaleTimeString('es-ES', {hour: '2-digit', minute:'2-digit'})}`;
-
-    newData.forEach(newRow => {
-      // Solo nos importa si son facturables
-      if (!newRow.tipoAsignacion || !newRow.tipoAsignacion.toString().toUpperCase().includes('FACTURABLE')) return;
-      if (!esPersonaValidaParaHeadcount(newRow)) return;
-
-      const key = `${newRow.nombre}-${newRow.periodo}`;
-      const oldRow = oldMap.get(key);
-
-      if (!oldRow) {
-         // Verificamos que el "oldRow" no haya sido filtrado por ser no facturable antes
-         newChanges.push({ id: Math.random(), date: timestamp, type: 'added', msg: `Se agregó un nuevo registro facturable para ${newRow.nombre} en ${formatPeriodLabel(newRow.periodo)}.` });
-      } else {
-         // Comparar Ingresos
-         const oldIngresos = Number(oldRow.ingresos) || 0;
-         const newIngresos = Number(newRow.ingresos) || 0;
-         if (oldIngresos !== newIngresos) {
-           newChanges.push({ id: Math.random(), date: timestamp, type: newIngresos > oldIngresos ? 'up' : 'down', msg: `${newRow.nombre} (${formatPeriodLabel(newRow.periodo)}): Ingresos pasaron de ${formatCurrency(oldIngresos)} a ${formatCurrency(newIngresos)}.`});
-         }
-
-         // Comparar Margen
-         const oldMargen = typeof oldRow.margen === 'number' ? oldRow.margen : null;
-         const newMargen = typeof newRow.margen === 'number' ? newRow.margen : null;
-         if (oldMargen !== newMargen && newMargen !== null && oldMargen !== null) {
-           newChanges.push({ id: Math.random(), date: timestamp, type: newMargen > oldMargen ? 'up' : 'down', msg: `${newRow.nombre} (${formatPeriodLabel(newRow.periodo)}): Su margen cambió de ${oldMargen.toFixed(1)}% a ${newMargen.toFixed(1)}%.`});
-         }
-
-         // Comparar Novedades (Costo no reconocido)
-         const oldNov = (oldRow.tipoNoReconocimiento || '').toString().trim();
-         const newNov = (newRow.tipoNoReconocimiento || '').toString().trim();
-         if (oldNov !== newNov && newNov !== '' && newNov !== 'N/A' && newNov !== '0') {
-           newChanges.push({ id: Math.random(), date: timestamp, type: 'info', msg: `${newRow.nombre} (${formatPeriodLabel(newRow.periodo)}): Se le registró la novedad "${newNov}".`});
-         }
-      }
-    });
-
-    oldData.forEach(oldRow => {
-       if (!oldRow.tipoAsignacion || !oldRow.tipoAsignacion.toString().toUpperCase().includes('FACTURABLE')) return;
-       if (!esPersonaValidaParaHeadcount(oldRow)) return;
-
-       const key = `${oldRow.nombre}-${oldRow.periodo}`;
-       if (!newMap.has(key)) {
-          newChanges.push({ id: Math.random(), date: timestamp, type: 'removed', msg: `El registro de ${oldRow.nombre} en ${formatPeriodLabel(oldRow.periodo)} desapareció o dejó de ser facturable.` });
-       }
-    });
-
-    return newChanges;
-  };
-
 
   // --- MOTOR CENTRAL DE LECTURA Y LIMPIEZA DE CSV ---
   const processRawCSV = (text: string) => {
@@ -361,25 +304,21 @@ export default function Index() {
       parsedData.push(obj);
     }
 
-    // --- EJECUTAR MOTOR DE DIFERENCIAS ANTES DE GUARDAR ---
-    const savedSnapshotStr = localStorage.getItem('dashboard_snapshot_data');
-    if (savedSnapshotStr) {
-      try {
-        const oldData = JSON.parse(savedSnapshotStr);
-        const newChanges = computeDataDiff(oldData, parsedData);
-        
-        if (newChanges.length > 0) {
-          setChangeLogs(prev => {
-            const updatedLogs = [...newChanges, ...prev].slice(0, 100); // Mantener máximo 100 registros históricos
-            localStorage.setItem('dashboard_changelogs', JSON.stringify(updatedLogs));
-            return updatedLogs;
-          });
-        }
-      } catch (e) {}
+    // El appData actual se convierte en el nuevo baseline antes de inyectar la data nueva
+    if (appData.length > 0) {
+      setBaselineData(appData);
+      localStorage.setItem('dashboard_snapshot_data', JSON.stringify(appData));
+    } else {
+      // Si la app acaba de abrirse y appData estaba vacío, intentamos usar el caché
+      const savedSnapshotStr = localStorage.getItem('dashboard_snapshot_data');
+      if (savedSnapshotStr) {
+        try { setBaselineData(JSON.parse(savedSnapshotStr)); } catch(e){}
+      } else {
+        // Primera vez total en la vida de la app: Baseline es igual a la data
+        setBaselineData(parsedData);
+        localStorage.setItem('dashboard_snapshot_data', JSON.stringify(parsedData));
+      }
     }
-    
-    // Guardar nuevo snapshot para la próxima vez
-    localStorage.setItem('dashboard_snapshot_data', JSON.stringify(parsedData));
 
     setAppData(parsedData);
     setIsUsingRealData(true);
@@ -394,12 +333,6 @@ export default function Index() {
     if (periods.length > 0) setSelectedPeriod(periods[0] as string);
   };
 
-  const clearLogs = () => {
-    setChangeLogs([]);
-    localStorage.removeItem('dashboard_changelogs');
-  };
-
-  // --- MÉTODOS DE INGRESO (ARCHIVO LOCAL vs GOOGLE SHEETS) ---
   const handleFileUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
@@ -437,6 +370,114 @@ export default function Index() {
       syncWithGoogleSheets(savedUrl);
     }
   }, []);
+
+  // --- MOTOR DINÁMICO DE DIFERENCIAS (Trazabilidad Inteligente) ---
+  const periodChanges = useMemo(() => {
+    if (!baselineData || baselineData.length === 0 || baselineData === appData) return [];
+
+    const oldPeriodData = baselineData.filter(d => d.periodo === selectedPeriod);
+    const newPeriodData = appData.filter(d => d.periodo === selectedPeriod);
+
+    // Consolidamos la data por nombre para evaluar horas extras y novedades completas
+    const groupData = (data: any[]) => {
+      const map = new Map();
+      data.forEach(d => {
+        if (!d.tipoAsignacion || !d.tipoAsignacion.toString().toUpperCase().includes('FACTURABLE')) return;
+
+        const hAsig = Number(d.horasAsignadas) || 0;
+        const hRec = Number(d.horasReconocidas) || 0;
+        const ing = Number(d.ingresos) || 0;
+        const cNoRec = calcularCostoNoReconocido(d);
+        
+        // Excluimos solo si todas las métricas están en cero (fantasmas)
+        if (hAsig === 0 && hRec === 0 && ing === 0 && cNoRec === 0) return;
+
+        const name = d.nombre.trim();
+        if (!map.has(name)) {
+          map.set(name, {
+            horasAsignadas: hAsig,
+            horasReconocidas: hRec,
+            ingresos: ing,
+            costoNoReconocido: cNoRec,
+            novedades: new Set(),
+            tieneHorasExtras: (hAsig === 0 && hRec > 0)
+          });
+        } else {
+          const existing = map.get(name);
+          existing.horasAsignadas += hAsig;
+          existing.horasReconocidas += hRec;
+          existing.ingresos += ing;
+          existing.costoNoReconocido += cNoRec;
+          if (hAsig === 0 && hRec > 0) {
+            existing.tieneHorasExtras = true;
+          }
+        }
+        
+        const nov = String(d.tipoNoReconocimiento || '').trim();
+        if (nov && nov !== '0' && nov.toLowerCase() !== 'n/a' && nov !== '-') {
+          map.get(name).novedades.add(nov);
+        }
+      });
+      return map;
+    };
+
+    const oldMap = groupData(oldPeriodData);
+    const newMap = groupData(newPeriodData);
+    const changes: any[] = [];
+
+    newMap.forEach((newVals, name) => {
+      const oldVals = oldMap.get(name);
+      
+      if (!oldVals) {
+         changes.push({ id: Math.random(), type: 'added', msg: `${name}: Se registró un nuevo perfil facturable.` });
+      } else {
+         // 1 & 2. Cambios en Reconocimiento USD (Ingresos) y validación de Horas Extras
+         const diffIngresos = newVals.ingresos - oldVals.ingresos;
+         const diffHorasRec = newVals.horasReconocidas - oldVals.horasReconocidas;
+         
+         if (Math.abs(diffIngresos) > 1) { // Mayor a $1 para evitar decimales
+           const dir = diffIngresos > 0 ? 'up' : 'down';
+           const signo = diffIngresos > 0 ? '+' : '';
+           let extraMsg = '';
+           
+           if (newVals.tieneHorasExtras && diffHorasRec > 0) {
+             extraMsg = ` (Incluye horas extras facturadas)`;
+           } else if (diffHorasRec !== 0) {
+             extraMsg = ` (Por cambio de ${diffHorasRec > 0 ? '+' : ''}${diffHorasRec}h reconocidas)`;
+           }
+
+           changes.push({ 
+             id: Math.random(), 
+             type: dir, 
+             msg: `${name}: El Reconocimiento varió de ${formatCurrency(oldVals.ingresos)} a ${formatCurrency(newVals.ingresos)} [${signo}${formatCurrency(diffIngresos)}]${extraMsg}.` 
+           });
+         }
+
+         // 3. Cambios en Novedades (Costo No Reconocido / Pérdida por Tarifa)
+         const diffCosto = newVals.costoNoReconocido - oldVals.costoNoReconocido;
+         if (diffCosto > 0) {
+           const novs = Array.from(newVals.novedades).join(', ') || 'Novedad';
+           changes.push({ id: Math.random(), type: 'negative', msg: `${name}: Pérdida de -${formatCurrency(diffCosto)} en facturación (Costo no reconocido) por: ${novs}.` });
+         } else if (diffCosto < 0) {
+           changes.push({ id: Math.random(), type: 'positive', msg: `${name}: Se recuperaron +${formatCurrency(Math.abs(diffCosto))} que antes estaban reportados como costo no reconocido.` });
+         }
+      }
+    });
+
+    oldMap.forEach((oldVals, name) => {
+       if (!newMap.has(name)) {
+          changes.push({ id: Math.random(), type: 'removed', msg: `${name}: Desapareció o dejó de ser facturable en la base de datos.` });
+       }
+    });
+
+    return changes;
+  }, [baselineData, appData, selectedPeriod]);
+
+  // Botón para resetear la base de comparación
+  const setAsBaseline = () => {
+    setBaselineData(appData);
+    localStorage.setItem('dashboard_snapshot_data', JSON.stringify(appData));
+  };
 
   // --- CÁLCULOS Y FILTROS MATEMÁTICOS ---
   const isInvalidPeriod = (p: string) => {
@@ -910,7 +951,7 @@ export default function Index() {
               <div>
                 <h3 className="text-lg font-bold">¡Bienvenido al Panel Inteligente!</h3>
                 <p className="text-sm mt-1 text-blue-800">
-                  Actualmente estás viendo datos de demostración. Para conectar tu propia base de datos, haz clic en <strong>Conectar Sheets</strong> en la parte superior y pega el enlace CSV de tu hoja de cálculo. Alternativamente, puedes subir tu archivo manualmente.
+                  Para conectar tu propia base de datos, haz clic en <strong>Conectar Sheets</strong> en la parte superior y pega el enlace CSV de tu hoja de cálculo. Alternativamente, puedes subir tu archivo manualmente.
                 </p>
               </div>
             </div>
@@ -1423,10 +1464,9 @@ export default function Index() {
             {/* TAB 3: NUEVO - TRAZABILIDAD Y LOG */}
             <TabsContent value="weekly" className="space-y-6">
               
-              {/* Sección 1: Alertas del Mes */}
               <div className="bg-card p-6 rounded-xl border shadow-sm">
                 <h3 className="text-base font-bold text-foreground mb-4 flex items-center gap-2">
-                  <AlertCircle className="w-5 h-5 text-primary" /> Alertas del Mes Actual ({formatPeriodLabel(selectedPeriod)})
+                  <AlertCircle className="w-5 h-5 text-primary" /> Alertas Operativas ({formatPeriodLabel(selectedPeriod)})
                 </h3>
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                   {insights.map((insight: any, idx) => (
@@ -1444,54 +1484,51 @@ export default function Index() {
                 </div>
               </div>
 
-              {/* Sección 2: Historial de Cambios (Data Diff Engine) */}
               <div className="bg-card rounded-xl border shadow-sm overflow-hidden flex flex-col">
                 <div className="px-6 py-4 border-b flex items-center justify-between bg-muted/20">
                   <div>
                     <h3 className="text-base font-bold text-foreground flex items-center gap-2">
-                      <History className="w-5 h-5 text-indigo-500" /> Registro de Auditoría (Cambios)
+                      <History className="w-5 h-5 text-indigo-500" /> Auditoría de Cambios
                     </h3>
                     <p className="text-xs text-muted-foreground mt-1">
-                      El sistema detecta y guarda automáticamente qué ha subido o bajado cada vez que sincronizas los datos.
+                      Compara los datos que estás viendo en pantalla frente a tu último archivo base.
                     </p>
                   </div>
-                  {changeLogs.length > 0 && (
+                  {periodChanges.length > 0 && (
                     <button 
-                      onClick={clearLogs}
-                      className="text-xs flex items-center gap-1.5 text-muted-foreground hover:text-rose-600 transition-colors px-3 py-1.5 rounded-lg border border-transparent hover:border-rose-200 hover:bg-rose-50"
+                      onClick={setAsBaseline}
+                      className="text-xs flex items-center gap-1.5 text-emerald-700 bg-emerald-50 hover:bg-emerald-100 transition-colors px-3 py-1.5 rounded-lg border border-emerald-200 font-bold"
                     >
-                      <Trash2 className="w-3.5 h-3.5" /> Limpiar Log
+                      <CheckCircle className="w-3.5 h-3.5" /> Establecer como Archivo Base
                     </button>
                   )}
                 </div>
                 
                 <div className="p-6">
-                  {changeLogs.length === 0 ? (
+                  {periodChanges.length === 0 ? (
                     <div className="text-center py-8">
-                      <History className="w-12 h-12 text-slate-200 mx-auto mb-3" />
-                      <p className="text-sm font-medium text-slate-500">No hay cambios registrados aún.</p>
-                      <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto">Cuando actualices tu Google Sheets y vuelvas a presionar "Sincronizar", aparecerán aquí las modificaciones detectadas.</p>
+                      <CheckCircle className="w-12 h-12 text-emerald-200 mx-auto mb-3" />
+                      <p className="text-sm font-medium text-emerald-600">Este archivo está idéntico a tu última base de datos.</p>
+                      <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto">Sube un archivo nuevo o haz clic en "Actualizar" desde Google Sheets para ver las diferencias matemáticas.</p>
                     </div>
                   ) : (
                     <div className="relative border-l-2 border-slate-100 ml-3 space-y-6">
-                      {changeLogs.map((log, i) => (
+                      {periodChanges.map((log: any, i) => (
                         <div key={log.id || i} className="relative pl-6">
-                          {/* Timeline Dot */}
                           <div className={`absolute -left-[9px] top-1 w-4 h-4 rounded-full ring-4 ring-white ${
                             log.type === 'added' ? 'bg-emerald-500' :
                             log.type === 'removed' ? 'bg-rose-500' :
-                            log.type === 'up' ? 'bg-blue-500' :
-                            log.type === 'down' ? 'bg-amber-500' : 'bg-slate-400'
+                            (log.type === 'up' || log.type === 'positive') ? 'bg-blue-500' :
+                            (log.type === 'down' || log.type === 'negative') ? 'bg-amber-500' : 'bg-slate-400'
                           }`}></div>
                           
                           <div className="bg-slate-50 border border-slate-100 p-4 rounded-xl shadow-sm">
                             <div className="flex items-center justify-between mb-1.5">
-                              <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">{log.date}</span>
                               <div className="flex items-center gap-1">
                                 {log.type === 'added' && <PlusCircle className="w-4 h-4 text-emerald-500" />}
                                 {log.type === 'removed' && <MinusCircle className="w-4 h-4 text-rose-500" />}
-                                {log.type === 'up' && <TrendingUp className="w-4 h-4 text-blue-500" />}
-                                {log.type === 'down' && <TrendingDown className="w-4 h-4 text-amber-500" />}
+                                {(log.type === 'up' || log.type === 'positive') && <TrendingUp className="w-4 h-4 text-blue-500" />}
+                                {(log.type === 'down' || log.type === 'negative') && <TrendingDown className="w-4 h-4 text-amber-500" />}
                               </div>
                             </div>
                             <p className="text-sm font-medium text-slate-800">{log.msg}</p>
@@ -1518,7 +1555,7 @@ export default function Index() {
                         <tr>
                           <th className="px-6 py-4 font-semibold">Recurso / Rol</th>
                           <th className="px-6 py-4 font-semibold">Motivo (Tipo Novedad)</th>
-                          <th className="px-6 py-4 font-semibold text-right">Tarifa Perdida</th>
+                          <th className="px-6 py-4 font-semibold text-right">Costo No Reconocido</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y">
