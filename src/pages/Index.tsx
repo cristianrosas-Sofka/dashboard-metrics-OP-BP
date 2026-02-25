@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import { 
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer,
-  PieChart, Pie, Cell, LineChart, Line
+  PieChart, Pie, Cell, LineChart, Line, ReferenceLine
 } from 'recharts';
 
 // ==========================================
@@ -58,7 +58,35 @@ const isProyectado = (row: any) => {
   return str.includes('proyectado') || str.includes('tbd');
 };
 
+// Validar que el registro sea apto (Excluye proyectados y sin ingresos/no reconocidos para las tablas de rankings)
+const isValidForMargin = (row: any) => {
+  if (isProyectado(row)) return false;
+  if (Number(row.ingresos) <= 0) return false; 
+  return true;
+};
+
+// CÁLCULO DE GM DIRECTO: Suma TODO lo facturable. Se usa Math.abs por si los costos vienen en negativo en el Excel.
+const calculateGMDirecto = (data: any[]) => {
+  let totalIngresos = 0;
+  let totalCosto = 0;
+  data.forEach(d => {
+    if (d.tipoAsignacion && d.tipoAsignacion.toString().toUpperCase().includes('FACTURABLE')) {
+      totalIngresos += Math.abs(Number(d.ingresos) || 0);
+      totalCosto += Math.abs(Number(d.costo) || 0);
+    }
+  });
+  if (totalIngresos <= 0) return 0;
+  return (1 - (totalCosto / totalIngresos)) * 100;
+};
+
 const formatCurrency = (value: number) => new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'USD', minimumFractionDigits: 0 }).format(value || 0);
+
+const formatCompactCurrency = (value: number) => {
+  if (!value) return '$0';
+  if (value >= 1000000) return `$${(value / 1000000).toFixed(1)} M`;
+  if (value >= 1000) return `$${(value / 1000).toFixed(1)} K`;
+  return formatCurrency(value);
+};
 
 const getInitials = (name: string) => {
   if (!name) return 'NA';
@@ -118,7 +146,6 @@ const getQuarter = (periodo: string) => {
   return 'Otro';
 };
 
-// NUEVA FUNCIÓN: Traductor de fechas a un número ordenable (ej: "02/2026" -> 202602)
 const getYYYYMM = (p: string) => {
   if (!p) return 0;
   const norm = String(p).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
@@ -206,13 +233,15 @@ const formatPeriodLabel = (periodo: string) => {
 
 export default function Index() {
   const [appData, setAppData] = useState<any[]>([]);
-  const [baselineData, setBaselineData] = useState<any[]>([]); // El "Archivo Anterior"
+  const [baselineData, setBaselineData] = useState<any[]>([]); 
   
   const [selectedPeriod, setSelectedPeriod] = useState<string>('');
-  const [selectedQuarter, setSelectedQuarter] = useState<string>('Todos');
+  const [selectedGlobalPeriods, setSelectedGlobalPeriods] = useState<string[]>([]);
+  const [isGlobalDropdownOpen, setIsGlobalDropdownOpen] = useState(false);
   const [isUsingRealData, setIsUsingRealData] = useState(false);
+  const [worstMarginFilter, setWorstMarginFilter] = useState<string>('top5');
   
-  // Estados de Integración con Google Sheets
+  // Estados de Integración
   const [sheetUrl, setSheetUrl] = useState('');
   const [showSheetModal, setShowSheetModal] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
@@ -273,7 +302,7 @@ export default function Index() {
     let maxMatches = 0;
     let rawHeaders: string[] = [];
 
-    const keywords = ['nombre', 'rol', 'perfil', 'seniority', 'coe', 'centro', 'ingreso', 'margen', 'valor', 'tarifa', 'horas', 'tipo', 'mes', 'periodo', 'asignacion', 'asignadas', 'motivo', 'ajuste', 'observacion', 'comentario', 'nota'];
+    const keywords = ['nombre', 'rol', 'perfil', 'seniority', 'coe', 'centro', 'ingreso', 'margen', 'valor', 'tarifa', 'horas', 'tipo', 'mes', 'periodo', 'asignacion', 'asignadas', 'motivo', 'ajuste', 'observacion', 'comentario', 'nota', 'costo'];
 
     const scanLimit = Math.min(lines.length, 20);
     for (let i = 0; i < scanLimit; i++) {
@@ -309,6 +338,8 @@ export default function Index() {
       if (norm.includes('observacion') || norm.includes('comentario') || norm.includes('nota')) return 'observacion'; 
       if (norm === 'mes' || norm.includes('periodo')) return 'periodo'; 
       if (norm.includes('asignacion') || norm.includes('tipo asignacion')) return 'tipoAsignacion'; 
+      // Mejora en la captura exacta de la columna Costo
+      if (norm === 'costo usd' || norm === 'costos usd' || norm === 'costo' || norm === 'costos' || (norm.includes('costo') && !norm.includes('centro') && !norm.includes('reconoci'))) return 'costo';
       return h; 
     });
 
@@ -329,10 +360,19 @@ export default function Index() {
             if (cleanNum === '' || cleanNum === '-') {
               val = null;
             } else {
+              // LECTOR NUMÉRICO INTELIGENTE (Soluciona el bug de los miles vs decimales)
               if (cleanNum.includes('.') && cleanNum.includes(',')) {
                 if (cleanNum.lastIndexOf(',') > cleanNum.lastIndexOf('.')) cleanNum = cleanNum.replace(/\./g, '').replace(',', '.');
                 else cleanNum = cleanNum.replace(/,/g, '');
-              } else if (cleanNum.includes(',')) cleanNum = cleanNum.replace(/,/g, '.');
+              } else if (cleanNum.includes(',')) {
+                const parts = cleanNum.split(',');
+                if (parts.length > 2 || parts[parts.length - 1].length === 3) cleanNum = cleanNum.replace(/,/g, '');
+                else cleanNum = cleanNum.replace(/,/g, '.');
+              } else if (cleanNum.includes('.')) {
+                const parts = cleanNum.split('.');
+                // Si después del punto hay exactamente 3 ceros/dígitos, es un separador de miles
+                if (parts.length > 2 || parts[parts.length - 1].length === 3) cleanNum = cleanNum.replace(/\./g, '');
+              }
               
               let numVal = parseFloat(cleanNum);
               if (!isNaN(numVal)) {
@@ -350,17 +390,14 @@ export default function Index() {
       parsedData.push(obj);
     }
 
-    // El appData actual se convierte en el nuevo baseline antes de inyectar la data nueva
     if (appData.length > 0) {
       setBaselineData(appData);
       localStorage.setItem('dashboard_snapshot_data', JSON.stringify(appData));
     } else {
-      // Si la app acaba de abrirse y appData estaba vacío, intentamos usar el caché
       const savedSnapshotStr = localStorage.getItem('dashboard_snapshot_data');
       if (savedSnapshotStr) {
         try { setBaselineData(JSON.parse(savedSnapshotStr)); } catch(e){}
       } else {
-        // Primera vez total en la vida de la app: Baseline es igual a la data
         setBaselineData(parsedData);
         localStorage.setItem('dashboard_snapshot_data', JSON.stringify(parsedData));
       }
@@ -375,7 +412,7 @@ export default function Index() {
       return lowerP.includes('hora') || lowerP.includes('usd') || lowerP.includes('ctc') || lowerP.includes('hrs') || lowerP === 'mes';
     };
 
-    const periods = [...new Set(parsedData.map(d => d.periodo))].filter(p => !isInvalidPeriod(p)).sort().reverse();
+    const periods = [...new Set(parsedData.map(d => d.periodo))].filter(p => !isInvalidPeriod(p)).sort((a, b) => getYYYYMM(b as string) - getYYYYMM(a as string));
     if (periods.length > 0) setSelectedPeriod(periods[0] as string);
   };
 
@@ -409,14 +446,6 @@ export default function Index() {
     }
   };
 
-  useEffect(() => {
-    const savedUrl = localStorage.getItem('dashboard_sheet_url');
-    if (savedUrl) {
-      setSheetUrl(savedUrl);
-      syncWithGoogleSheets(savedUrl);
-    }
-  }, []);
-
   // --- MOTOR DINÁMICO DE DIFERENCIAS (Trazabilidad Inteligente) ---
   const periodChanges = useMemo(() => {
     if (!baselineData || baselineData.length === 0 || baselineData === appData) return [];
@@ -424,7 +453,6 @@ export default function Index() {
     const oldPeriodData = baselineData.filter(d => d.periodo === selectedPeriod);
     const newPeriodData = appData.filter(d => d.periodo === selectedPeriod);
 
-    // Consolidamos la data por nombre para evaluar horas extras y novedades completas
     const groupData = (data: any[]) => {
       const map = new Map();
       data.forEach(d => {
@@ -435,7 +463,6 @@ export default function Index() {
         const ing = Number(d.ingresos) || 0;
         const cNoRec = calcularCostoNoReconocido(d);
         
-        // Excluimos solo si todas las métricas están en cero (fantasmas)
         if (hAsig === 0 && hRec === 0 && ing === 0 && cNoRec === 0) return;
 
         const name = d.nombre.trim();
@@ -477,11 +504,10 @@ export default function Index() {
       if (!oldVals) {
          changes.push({ id: Math.random(), type: 'added', msg: `${name}: Se registró un nuevo perfil facturable.` });
       } else {
-         // 1 & 2. Cambios en Reconocimiento USD (Ingresos) y validación de Horas Extras
          const diffIngresos = newVals.ingresos - oldVals.ingresos;
          const diffHorasRec = newVals.horasReconocidas - oldVals.horasReconocidas;
          
-         if (Math.abs(diffIngresos) > 1) { // Mayor a $1 para evitar decimales
+         if (Math.abs(diffIngresos) > 1) { 
            const dir = diffIngresos > 0 ? 'up' : 'down';
            const signo = diffIngresos > 0 ? '+' : '';
            let extraMsg = '';
@@ -499,7 +525,6 @@ export default function Index() {
            });
          }
 
-         // 3. Cambios en Novedades (Costo No Reconocido)
          const diffCosto = newVals.costoNoReconocido - oldVals.costoNoReconocido;
          if (diffCosto > 0) {
            const novs = Array.from(newVals.novedades).join(', ') || 'Novedad';
@@ -519,7 +544,6 @@ export default function Index() {
     return changes;
   }, [baselineData, appData, selectedPeriod]);
 
-  // Botón para resetear la base de comparación
   const setAsBaseline = () => {
     setBaselineData(appData);
     localStorage.setItem('dashboard_snapshot_data', JSON.stringify(appData));
@@ -562,11 +586,9 @@ export default function Index() {
   
   const totalCostoNoReconocido = currentData.reduce((sum, item) => sum + calcularCostoNoReconocido(item), 0);
   
-  const datosConMargenCurrent = currentData.filter(d => d.margen !== null && typeof d.margen === 'number' && !isNaN(d.margen));
-  const margenPromedio = datosConMargenCurrent.length > 0 ? datosConMargenCurrent.reduce((sum, d) => sum + d.margen, 0) / datosConMargenCurrent.length : 0;
-  
-  const datosConMargenPrev = previousData.filter(d => d.margen !== null && typeof d.margen === 'number' && !isNaN(d.margen));
-  const margenPromedioPrev = datosConMargenPrev.length > 0 ? datosConMargenPrev.reduce((sum, d) => sum + d.margen, 0) / datosConMargenPrev.length : 0;
+  // NUEVO CÁLCULO MÁS EXACTO: GM Directo (Mensual)
+  const margenPromedio = calculateGMDirecto(currentData);
+  const margenPromedioPrev = calculateGMDirecto(previousData);
   const diffMargen = margenPromedio - margenPromedioPrev;
 
   const headcountTotal = new Set(facturablesCurrent.map(d => d.nombre)).size;
@@ -575,20 +597,21 @@ export default function Index() {
     let data = appData.filter(d => !isInvalidPeriod(d.periodo));
     data = data.filter(d => 
       d.tipoAsignacion && 
-      d.tipoAsignacion.toString().toUpperCase().includes('FACTURABLE') && 
-      esPersonaValidaParaHeadcount(d)
+      d.tipoAsignacion.toString().toUpperCase().includes('FACTURABLE')
     );
-    if (selectedQuarter === 'Todos') return data;
-    return data.filter(d => getQuarter(d.periodo) === selectedQuarter);
-  }, [appData, selectedQuarter]);
+    
+    if (selectedGlobalPeriods.length > 0) {
+      return data.filter(d => selectedGlobalPeriods.includes(d.periodo));
+    }
+    
+    return data;
+  }, [appData, selectedGlobalPeriods]);
 
   const globalIngresos = globalKpiData.reduce((sum, item) => sum + (Number(item.ingresos) || 0), 0);
   const globalCostoNoReconocido = globalKpiData.reduce((sum, item) => sum + calcularCostoNoReconocido(item), 0);
   
-  const datosConMargenGlobal = globalKpiData.filter(d => d.margen !== null && typeof d.margen === 'number' && !isNaN(d.margen));
-  const globalMargenPromedio = datosConMargenGlobal.length > 0 
-    ? datosConMargenGlobal.reduce((sum, d) => sum + d.margen, 0) / datosConMargenGlobal.length 
-    : 0;
+  // GM Directo (Acumulado)
+  const globalMargenPromedio = calculateGMDirecto(globalKpiData);
 
   const isCurrentMonth = (periodo: string) => {
     if (!periodo) return false;
@@ -720,10 +743,8 @@ export default function Index() {
     const roles: any = {};
     
     const facturablesConMargen = facturablesCurrent.filter(d => {
-      if (d.margen === null || typeof d.margen !== 'number' || isNaN(d.margen)) return false;
-      const nombreLower = String(d.nombre || '').toLowerCase();
+      if (!isValidForMargin(d)) return false;
       const rolLower = String(d.rol || '').toLowerCase();
-      if (nombreLower.includes('proyectado')) return false;
       if (rolLower.includes('(media)') || rolLower.includes('(alta)')) return false;
       return true;
     });
@@ -743,7 +764,6 @@ export default function Index() {
   const marginTrendData = useMemo(() => {
     const sortedPeriods = [...periodosDisponibles].sort((a, b) => getYYYYMM(a) - getYYYYMM(b));
     
-    // Determinar el mes actual real basado en la fecha del PC
     const dt = new Date();
     const currentYYYYMM = dt.getFullYear() * 100 + (dt.getMonth() + 1);
 
@@ -753,18 +773,14 @@ export default function Index() {
        const isHistorical = pYYYYMM <= currentYYYYMM;
        const isFuture = pYYYYMM >= currentYYYYMM;
 
+       // Extraemos toda la población facturable del mes sin filtros ocultos
        const periodData = appData.filter(d => 
           d.periodo === period && 
           d.tipoAsignacion && 
-          d.tipoAsignacion.toString().toUpperCase().includes('FACTURABLE') && 
-          esPersonaValidaParaHeadcount(d) &&
-          d.margen !== null && typeof d.margen === 'number' && !isNaN(d.margen)
+          d.tipoAsignacion.toString().toUpperCase().includes('FACTURABLE')
        );
 
-       let avgMargin = 0;
-       if (periodData.length > 0) {
-         avgMargin = periodData.reduce((sum, d) => sum + d.margen, 0) / periodData.length;
-       }
+       let avgMargin = calculateGMDirecto(periodData);
 
        trend.push({
          periodoOriginal: period,
@@ -775,7 +791,6 @@ export default function Index() {
        });
     });
 
-    // Asegurar que la línea punteada arranque exactamente donde termina la línea continua
     const lastHistIndex = trend.map(t => t.margenHistorico !== null).lastIndexOf(true);
     const firstProjIndex = trend.findIndex(t => t.margenProyectado !== null);
     
@@ -792,15 +807,38 @@ export default function Index() {
   const consolidatePeople = (data: any[]) => {
     const map: any = {};
     data.forEach(d => {
-      if(!map[d.nombre]) map[d.nombre] = {...d};
-      else map[d.nombre].ingresos += (d.ingresos || 0);
+      if(!map[d.nombre]) {
+        map[d.nombre] = {...d, ingresosTotales: Number(d.ingresos) || 0, costoTotal: Number(d.costo) || 0};
+      } else {
+        map[d.nombre].ingresosTotales += (Number(d.ingresos) || 0);
+        map[d.nombre].costoTotal += (Number(d.costo) || 0);
+      }
     });
-    return Object.values(map);
+    return Object.values(map).map((p: any) => {
+       p.margenCalculado = p.ingresosTotales > 0 ? (1 - (p.costoTotal / p.ingresosTotales)) * 100 : 0;
+       p.margen = Math.round(p.margenCalculado);
+       return p;
+    });
   };
   
   const personasConsolidadas = consolidatePeople(personasOperativas);
-  const top5Márgenes = [...personasConsolidadas].sort((a, b) => b.margen - a.margen).slice(0, 5);
-  const bottom5Márgenes = [...personasConsolidadas].sort((a, b) => a.margen - b.margen).slice(0, 5);
+  
+  // Modificado a Top 10
+  const top10Márgenes = [...personasConsolidadas].sort((a, b) => b.margenCalculado - a.margenCalculado).slice(0, 10);
+  
+  // Lógica de filtrado dinámico para la tabla "Requieren Atención"
+  let bottomMárgenes = [...personasConsolidadas].sort((a, b) => a.margenCalculado - b.margenCalculado);
+  if (worstMarginFilter === 'top5') {
+    bottomMárgenes = bottomMárgenes.slice(0, 5);
+  } else if (worstMarginFilter === 'lt30') {
+    bottomMárgenes = bottomMárgenes.filter((p: any) => p.margenCalculado < 30);
+  } else if (worstMarginFilter === '30to40') {
+    bottomMárgenes = bottomMárgenes.filter((p: any) => p.margenCalculado >= 30 && p.margenCalculado < 40);
+  } else if (worstMarginFilter === '40to50') {
+    bottomMárgenes = bottomMárgenes.filter((p: any) => p.margenCalculado >= 40 && p.margenCalculado <= 50);
+  } else if (worstMarginFilter === 'gt50') {
+    bottomMárgenes = bottomMárgenes.filter((p: any) => p.margenCalculado > 50);
+  }
 
   const uniqueFacturablesCurrent = Array.from(new Map(facturablesCurrent.map(item => [item.nombre, item])).values());
   const facturablesPrevListNames = new Set(previousDataRaw.filter(d => d.tipoAsignacion && d.tipoAsignacion.toString().toUpperCase().includes('FACTURABLE') && esPersonaValidaParaHeadcount(d)).map(p => p.nombre));
@@ -832,15 +870,125 @@ export default function Index() {
     return Array.from(map.values());
   }, [currentData]);
 
-  const insights = useMemo(() => {
-    if (!previousPeriod) return [{ type: 'info', text: 'Esperando más datos históricos para generar comparativas.' }];
-    const arr: any[] = [];
-    costosNoReconocidosConsolidados.forEach((n: any) => {
-      arr.push({ type: 'negative', text: `Impacto en ingresos de ${n.nombre} por ${n.tiposAgrupados} (${formatCurrency(n.costoTotalPerdido)} no reconocidos).` });
+  const costosPorNovedad = useMemo(() => {
+    const map = new Map();
+    let totalCosto = 0;
+
+    currentData.forEach(d => {
+      const costo = calcularCostoNoReconocido(d);
+      if (costo > 0) {
+        let tipo = (d.tipoNoReconocimiento || 'Otro').toString().trim();
+        tipo = tipo.charAt(0).toUpperCase() + tipo.slice(1).toLowerCase();
+
+        if (map.has(tipo)) {
+          map.set(tipo, map.get(tipo) + costo);
+        } else {
+          map.set(tipo, costo);
+        }
+        totalCosto += costo;
+      }
     });
-    if (arr.length === 0) arr.push({ type: 'positive', text: `Operación estable: sin novedades fuertes de no reconocimiento este periodo.` });
-    return arr;
-  }, [costosNoReconocidosConsolidados, previousPeriod]);
+
+    const data = Array.from(map, ([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value);
+    return { data, totalCosto };
+  }, [currentData]);
+
+  // =========================================================
+  // GRÁFICAS PESTAÑA 3 (VARIACIÓN BASE VS ACTUAL)
+  // =========================================================
+
+  const snapshotStats = useMemo(() => {
+    const oldData = baselineData.filter(d => 
+      d.periodo === selectedPeriod && 
+      d.tipoAsignacion && 
+      d.tipoAsignacion.toString().toUpperCase().includes('FACTURABLE') && 
+      esPersonaValidaParaHeadcount(d)
+    );
+    const newData = appData.filter(d => 
+      d.periodo === selectedPeriod && 
+      d.tipoAsignacion && 
+      d.tipoAsignacion.toString().toUpperCase().includes('FACTURABLE') && 
+      esPersonaValidaParaHeadcount(d)
+    );
+
+    const baseRev = oldData.reduce((sum, item) => sum + (Number(item.ingresos) || 0), 0);
+    const currRev = newData.reduce((sum, item) => sum + (Number(item.ingresos) || 0), 0);
+
+    // CORRECCIÓN: Usamos la fórmula pura GM Directo en lugar del promedio simple.
+    const baseMarg = calculateGMDirecto(oldData);
+    const currMarg = calculateGMDirecto(newData);
+
+    return {
+      baseRev, currRev, revDelta: currRev - baseRev,
+      baseMarg, currMarg, margDelta: currMarg - baseMarg,
+      chartDataRev: [
+        { name: 'Base Anterior', Valor: baseRev },
+        { name: 'Semana Actual', Valor: currRev }
+      ],
+      chartDataMarg: [
+        { name: 'Base Anterior', Valor: parseFloat(baseMarg.toFixed(1)) },
+        { name: 'Semana Actual', Valor: parseFloat(currMarg.toFixed(1)) }
+      ]
+    };
+  }, [baselineData, appData, selectedPeriod]);
+
+  const variationData = useMemo(() => {
+    const sortedPeriods = [...periodosDisponibles].sort((a, b) => getYYYYMM(a) - getYYYYMM(b));
+    const result: any[] = [];
+    let prevRev: number | null = null;
+    let prevMarg: number | null = null;
+
+    sortedPeriods.forEach(period => {
+      const periodData = appData.filter(d =>
+        d.periodo === period &&
+        d.tipoAsignacion &&
+        d.tipoAsignacion.toString().toUpperCase().includes('FACTURABLE') &&
+        esPersonaValidaParaHeadcount(d)
+      );
+
+      const rev = periodData.reduce((sum, item) => sum + (Number(item.ingresos) || 0), 0);
+      
+      // CORRECCIÓN: Usamos la fórmula GM Directo para las variaciones históricas.
+      const marg = calculateGMDirecto(periodData);
+
+      if (prevRev !== null && prevMarg !== null) {
+        result.push({
+          periodoLabel: formatPeriodLabel(period),
+          ingresosDelta: rev - prevRev,
+          margenDelta: parseFloat((marg - prevMarg).toFixed(2)),
+          ingresosTotales: rev,
+          margenTotal: parseFloat(marg.toFixed(2))
+        });
+      } else {
+        result.push({
+          periodoLabel: formatPeriodLabel(period),
+          ingresosDelta: 0,
+          margenDelta: 0,
+          ingresosTotales: rev,
+          margenTotal: parseFloat(marg.toFixed(2))
+        });
+      }
+      prevRev = rev;
+      prevMarg = marg;
+    });
+
+    return result.length > 1 ? result.slice(1) : result;
+  }, [appData, periodosDisponibles]);
+
+  const summaryAlerts = useMemo(() => {
+    const added = periodChanges.filter(c => c.type === 'added').length;
+    const removed = periodChanges.filter(c => c.type === 'removed').length;
+    const ups = periodChanges.filter(c => c.type === 'up' || c.type === 'positive').length;
+    const downs = periodChanges.filter(c => c.type === 'down' || c.type === 'negative').length;
+    
+    return [
+       { title: 'Nuevos Perfiles', val: added, type: 'added' },
+       { title: 'Perfiles Salientes', val: removed, type: 'removed' },
+       { title: 'Métricas al Alza', val: ups, type: 'up' },
+       { title: 'Alertas y Novedades', val: downs, type: 'down' },
+    ];
+  }, [periodChanges]);
+
 
   const CustomKpiCard = ({ title, value, icon: Icon, trend, trendText, trendType }: any) => (
     <div className="bg-card p-6 rounded-xl border shadow-sm flex flex-col justify-between">
@@ -1015,19 +1163,54 @@ export default function Index() {
                   <p className="text-sm text-muted-foreground">Métricas integrales de toda la operación</p>
                 </div>
               </div>
-              <div className="flex items-center gap-2 bg-background border border-primary/20 px-3 py-1.5 rounded-lg shadow-sm">
-                <Filter className="w-4 h-4 text-primary" />
-                <select 
-                  className="bg-transparent text-sm font-semibold outline-none cursor-pointer border-none focus:ring-0 text-foreground"
-                  value={selectedQuarter}
-                  onChange={(e) => setSelectedQuarter(e.target.value)}
+              
+              {/* NUEVO FILTRO MULTI-SELECCIÓN PARA ACUMULADO GLOBAL */}
+              <div className="relative">
+                <button 
+                  onClick={() => setIsGlobalDropdownOpen(!isGlobalDropdownOpen)}
+                  className="flex items-center gap-2 bg-background border border-primary/20 px-4 py-2 rounded-lg shadow-sm hover:bg-secondary/50 transition-colors"
                 >
-                  <option value="Todos">Todos los Periodos (Q)</option>
-                  <option value="Q1">Q1 (Ene - Mar)</option>
-                  <option value="Q2">Q2 (Abr - Jun)</option>
-                  <option value="Q3">Q3 (Jul - Sep)</option>
-                  <option value="Q4">Q4 (Oct - Dic)</option>
-                </select>
+                  <Filter className="w-4 h-4 text-primary" />
+                  <span className="text-sm font-semibold text-foreground">
+                    {selectedGlobalPeriods.length === 0 ? 'Todos los meses' : `${selectedGlobalPeriods.length} mes(es) selec.`}
+                  </span>
+                </button>
+
+                {isGlobalDropdownOpen && (
+                  <>
+                    <div className="fixed inset-0 z-30" onClick={() => setIsGlobalDropdownOpen(false)}></div>
+                    <div className="absolute right-0 mt-2 w-56 bg-card border border-border shadow-xl rounded-xl p-2 z-40 flex flex-col max-h-[300px]">
+                      <div className="flex justify-between items-center px-2 pb-2 border-b mb-2">
+                        <span className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Filtrar Meses</span>
+                        {selectedGlobalPeriods.length > 0 && (
+                          <button 
+                            onClick={() => setSelectedGlobalPeriods([])}
+                            className="text-[10px] text-primary hover:underline font-semibold"
+                          >
+                            Limpiar
+                          </button>
+                        )}
+                      </div>
+                      <div className="overflow-y-auto flex-1 px-1 custom-scrollbar space-y-1">
+                        {periodosDisponibles.map(p => (
+                          <label key={p} className="flex items-center gap-3 px-2 py-2 hover:bg-secondary/50 rounded-lg cursor-pointer transition-colors">
+                            <input 
+                              type="checkbox" 
+                              className="rounded border-primary/30 text-primary focus:ring-primary w-4 h-4"
+                              checked={selectedGlobalPeriods.includes(p)} 
+                              onChange={() => {
+                                setSelectedGlobalPeriods(prev => 
+                                  prev.includes(p) ? prev.filter(item => item !== p) : [...prev, p]
+                                );
+                              }} 
+                            />
+                            <span className="text-sm font-medium text-foreground">{formatPeriodLabel(p)}</span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
             </div>
 
@@ -1041,7 +1224,7 @@ export default function Index() {
               </div>
               <div className="bg-background/80 backdrop-blur border border-primary/10 p-5 rounded-lg flex items-center justify-between">
                 <div>
-                  <p className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider mb-1">Margen Promedio</p>
+                  <p className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider mb-1">GM Directo</p>
                   <h3 className="text-xl font-black text-foreground">{globalMargenPromedio.toFixed(1)}%</h3>
                 </div>
                 <TrendingUp className="w-7 h-7 text-primary/40 shrink-0 ml-2" />
@@ -1094,7 +1277,7 @@ export default function Index() {
                 trend={`${Math.abs(diffIngresosPorcentaje).toFixed(1)}%`} trendType={diffIngresos >= 0 ? 'up' : 'down'} trendText={`vs ${previousPeriod ? formatPeriodLabel(previousPeriod) : 'mes anterior'}`}
               />
               <CustomKpiCard 
-                title="Margen Promedio (Mensual)" value={`${margenPromedio.toFixed(1)}%`} icon={TrendingUp}
+                title="GM Directo (Mensual)" value={`${margenPromedio.toFixed(1)}%`} icon={TrendingUp}
                 trend={`${Math.abs(diffMargen).toFixed(1)}%`} trendType={diffMargen >= 0 ? 'up' : 'down'} trendText={`vs ${previousPeriod ? formatPeriodLabel(previousPeriod) : 'mes anterior'}`}
               />
               <CustomKpiCard 
@@ -1153,8 +1336,8 @@ export default function Index() {
               </TabsTrigger>
               <TabsTrigger value="margin" className="gap-1.5 text-xs data-[state=active]:bg-background data-[state=active]:shadow-sm">
                 <TrendingUp className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Margen</span>
-                <span className="sm:hidden">Margen</span>
+                <span className="hidden sm:inline">Gestión de Márgenes</span>
+                <span className="sm:hidden">Márgenes</span>
               </TabsTrigger>
               <TabsTrigger value="weekly" className="gap-1.5 text-xs data-[state=active]:bg-background data-[state=active]:shadow-sm">
                 <Clock className="h-3.5 w-3.5" />
@@ -1408,8 +1591,8 @@ export default function Index() {
                         <XAxis dataKey="periodoOriginal" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} dy={10} tickFormatter={(tick) => formatPeriodLabel(tick)} />
                         <YAxis axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} />
                         <RechartsTooltip labelFormatter={(label) => formatPeriodLabel(label as string)} contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }} />
-                        <Line type="monotone" dataKey="margenHistorico" name="Margen Actual (%)" stroke="#3B82F6" strokeWidth={3} dot={{ r: 4, strokeWidth: 2, fill: '#fff' }} activeDot={{ r: 6 }} connectNulls={false} />
-                        <Line type="monotone" dataKey="margenProyectado" name="Margen Proyectado (%)" stroke="#F59E0B" strokeDasharray="5 5" strokeWidth={3} dot={{ r: 4, strokeWidth: 2, fill: '#fff' }} activeDot={{ r: 6 }} connectNulls={false} />
+                        <Line type="monotone" dataKey="margenHistorico" name="GM Directo Actual (%)" stroke="#3B82F6" strokeWidth={3} dot={{ r: 4, strokeWidth: 2, fill: '#fff' }} activeDot={{ r: 6 }} connectNulls={false} />
+                        <Line type="monotone" dataKey="margenProyectado" name="GM Directo Proyectado (%)" stroke="#F59E0B" strokeDasharray="5 5" strokeWidth={3} dot={{ r: 4, strokeWidth: 2, fill: '#fff' }} activeDot={{ r: 6 }} connectNulls={false} />
                       </LineChart>
                     </ResponsiveContainer>
                   </div>
@@ -1429,11 +1612,11 @@ export default function Index() {
                       <thead className="bg-muted/50 text-muted-foreground text-xs uppercase tracking-wider sticky top-0">
                         <tr>
                           <th className="px-6 py-3 font-semibold">Profesional</th>
-                          <th className="px-6 py-3 font-semibold text-right">Margen</th>
+                          <th className="px-6 py-3 font-semibold text-right">Margen Directo</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y">
-                        {top5Márgenes.map((p, i) => (
+                        {top10Márgenes.map((p: any, i) => (
                           <tr key={i} className="hover:bg-muted/30 transition-colors">
                             <td className="px-6 py-3">
                               <div className="flex items-center gap-3">
@@ -1449,27 +1632,41 @@ export default function Index() {
                             </td>
                           </tr>
                         ))}
+                        {top10Márgenes.length === 0 && (
+                          <tr><td colSpan={2} className="px-6 py-8 text-center text-sm text-muted-foreground">No hay perfiles para mostrar.</td></tr>
+                        )}
                       </tbody>
                     </table>
                   </div>
                 </div>
 
                  <div className="bg-card rounded-xl border shadow-sm overflow-hidden flex flex-col">
-                  <div className="px-6 py-4 border-b flex items-center justify-between bg-rose-50/30">
-                    <h3 className="text-sm font-bold flex items-center gap-2 text-rose-700">
+                  <div className="px-6 py-4 border-b flex items-center justify-between bg-rose-50/30 gap-4">
+                    <h3 className="text-sm font-bold flex items-center gap-2 text-rose-700 whitespace-nowrap">
                       <TrendingDown className="w-4 h-4" /> Requieren Atención (Peores Márgenes)
                     </h3>
+                    <select 
+                      className="text-xs bg-white border border-rose-200 text-rose-700 rounded-lg px-2 py-1 outline-none font-semibold cursor-pointer shadow-sm focus:ring-2 focus:ring-rose-500/20 max-w-[130px] sm:max-w-none"
+                      value={worstMarginFilter}
+                      onChange={e => setWorstMarginFilter(e.target.value)}
+                    >
+                      <option value="top5">Top 5 (Por defecto)</option>
+                      <option value="lt30">Menores a 30%</option>
+                      <option value="30to40">De 30% a 40%</option>
+                      <option value="40to50">De 40% a 50%</option>
+                      <option value="gt50">Mayor a 50%</option>
+                    </select>
                   </div>
                   <div className="overflow-auto max-h-[300px]">
                     <table className="w-full text-sm text-left">
                       <thead className="bg-muted/50 text-muted-foreground text-xs uppercase tracking-wider sticky top-0">
                         <tr>
                           <th className="px-6 py-3 font-semibold">Profesional</th>
-                          <th className="px-6 py-3 font-semibold text-right">Margen</th>
+                          <th className="px-6 py-3 font-semibold text-right">Margen Directo</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y">
-                        {bottom5Márgenes.map((p, i) => (
+                        {bottomMárgenes.map((p: any, i) => (
                           <tr key={i} className="hover:bg-muted/30 transition-colors">
                             <td className="px-6 py-3">
                               <div className="flex items-center gap-3">
@@ -1485,6 +1682,9 @@ export default function Index() {
                             </td>
                           </tr>
                         ))}
+                        {bottomMárgenes.length === 0 && (
+                          <tr><td colSpan={2} className="px-6 py-10 text-center text-sm text-muted-foreground">¡Genial! No hay perfiles en este rango de margen.</td></tr>
+                        )}
                       </tbody>
                     </table>
                   </div>
@@ -1492,34 +1692,90 @@ export default function Index() {
               </div>
             </TabsContent>
 
-            {/* TAB 3: NUEVO - TRAZABILIDAD Y LOG */}
+            {/* TAB 3: NUEVO - TRAZABILIDAD Y LOG VISUAL */}
             <TabsContent value="weekly" className="space-y-6">
               
-              <div className="bg-card p-6 rounded-xl border shadow-sm">
-                <h3 className="text-base font-bold text-foreground mb-4 flex items-center gap-2">
-                  <AlertCircle className="w-5 h-5 text-primary" /> Alertas Operativas ({formatPeriodLabel(selectedPeriod)})
-                </h3>
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {insights.map((insight: any, idx) => (
-                    <div key={idx} className={`flex items-start gap-3 p-4 rounded-xl border ${
-                      insight.type === 'positive' ? 'bg-emerald-50 border-emerald-100 text-emerald-800' :
-                      insight.type === 'negative' ? 'bg-rose-50 border-rose-100 text-rose-800' :
-                      'bg-slate-50 border-slate-200 text-slate-700'
-                    }`}>
-                      {insight.type === 'positive' && <ArrowUpRight className="w-5 h-5 mt-0.5 shrink-0" />}
-                      {insight.type === 'negative' && <ArrowDownRight className="w-5 h-5 mt-0.5 shrink-0" />}
-                      {insight.type === 'info' && <AlertCircle className="w-5 h-5 mt-0.5 shrink-0 text-slate-400" />}
-                      <span className="text-sm font-medium leading-relaxed">{insight.text}</span>
-                    </div>
-                  ))}
-                </div>
+              {/* Tarjetas Resumen de Cambios */}
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                {summaryAlerts.map((alert, idx) => (
+                  <div key={idx} className={`bg-card p-4 rounded-xl border shadow-sm flex flex-col justify-center items-center text-center ${
+                    alert.type === 'added' || alert.type === 'up' ? 'border-emerald-100 bg-emerald-50/40 text-emerald-800' : 'border-rose-100 bg-rose-50/40 text-rose-800'
+                  }`}>
+                    <span className="text-3xl font-black mb-1">{alert.val}</span>
+                    <span className="text-[11px] font-bold uppercase tracking-wider opacity-80">{alert.title}</span>
+                  </div>
+                ))}
               </div>
 
+              {/* Sección 1: Gráficas de Comparación Fotográfica (Snapshot) */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                
+                {/* Comparación de Ingresos */}
+                <div className="bg-card p-6 rounded-xl border shadow-sm flex flex-col h-[320px]">
+                  <div className="flex justify-between items-start mb-2">
+                    <div>
+                      <h3 className="text-base font-bold text-foreground">Evolución de Ingresos</h3>
+                      <p className="text-xs text-muted-foreground mt-1">Archivo Base vs Actual ({formatPeriodLabel(selectedPeriod)})</p>
+                    </div>
+                    <div className={`px-3 py-1.5 rounded-lg font-bold text-sm flex items-center gap-1 ${snapshotStats.revDelta >= 0 ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>
+                      {snapshotStats.revDelta >= 0 ? <ArrowUpRight className="w-4 h-4"/> : <ArrowDownRight className="w-4 h-4"/>}
+                      {formatCurrency(Math.abs(snapshotStats.revDelta))}
+                    </div>
+                  </div>
+                  <div className="flex-1 min-h-0 mt-4 relative">
+                     <ResponsiveContainer width="100%" height="100%">
+                       <BarChart data={snapshotStats.chartDataRev} margin={{ top: 20, right: 0, bottom: 0, left: 0 }}>
+                          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                          <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12, fontWeight: 600}} dy={10} />
+                          <YAxis hide={false} axisLine={false} tickLine={false} tick={{fill: '#94A3B8', fontSize: 11}} tickFormatter={(val) => `$${val/1000}k`} width={50} />
+                          <RechartsTooltip cursor={{fill: '#F1F5F9'}} formatter={(value: any) => formatCurrency(value)} contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}/>
+                          <Bar dataKey="Valor" radius={[6, 6, 0, 0]} maxBarSize={80}>
+                            {snapshotStats.chartDataRev.map((entry, index) => (
+                               <Cell key={`cell-${index}`} fill={index === 0 ? '#CBD5E1' : (snapshotStats.revDelta >= 0 ? '#10B981' : '#F43F5E')} />
+                            ))}
+                          </Bar>
+                       </BarChart>
+                     </ResponsiveContainer>
+                  </div>
+                </div>
+
+                {/* Comparación de Margen (Actualizado a GM Directo) */}
+                <div className="bg-card p-6 rounded-xl border shadow-sm flex flex-col h-[320px]">
+                  <div className="flex justify-between items-start mb-2">
+                    <div>
+                      <h3 className="text-base font-bold text-foreground">Evolución de GM Directo</h3>
+                      <p className="text-xs text-muted-foreground mt-1">Archivo Base vs Actual ({formatPeriodLabel(selectedPeriod)})</p>
+                    </div>
+                    <div className={`px-3 py-1.5 rounded-lg font-bold text-sm flex items-center gap-1 ${snapshotStats.margDelta >= 0 ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>
+                      {snapshotStats.margDelta >= 0 ? <ArrowUpRight className="w-4 h-4"/> : <ArrowDownRight className="w-4 h-4"/>}
+                      {Math.abs(snapshotStats.margDelta).toFixed(1)}%
+                    </div>
+                  </div>
+                  <div className="flex-1 min-h-0 mt-4 relative">
+                     <ResponsiveContainer width="100%" height="100%">
+                       <BarChart data={snapshotStats.chartDataMarg} margin={{ top: 20, right: 0, bottom: 0, left: 0 }}>
+                          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                          <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12, fontWeight: 600}} dy={10} />
+                          <YAxis hide={false} axisLine={false} tickLine={false} tick={{fill: '#94A3B8', fontSize: 11}} tickFormatter={(val) => `${val}%`} width={40} />
+                          <RechartsTooltip cursor={{fill: '#F1F5F9'}} formatter={(value: any) => `${value}%`} contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}/>
+                          <Bar dataKey="Valor" radius={[6, 6, 0, 0]} maxBarSize={80}>
+                            {snapshotStats.chartDataMarg.map((entry, index) => (
+                               <Cell key={`cell-${index}`} fill={index === 0 ? '#CBD5E1' : (snapshotStats.margDelta >= 0 ? '#10B981' : '#F43F5E')} />
+                            ))}
+                          </Bar>
+                       </BarChart>
+                     </ResponsiveContainer>
+                  </div>
+                </div>
+
+              </div>
+
+              {/* Sección 2: Auditoría de Cambios */}
               <div className="bg-card rounded-xl border shadow-sm overflow-hidden flex flex-col">
                 <div className="px-6 py-4 border-b flex items-center justify-between bg-muted/20">
                   <div>
                     <h3 className="text-base font-bold text-foreground flex items-center gap-2">
-                      <History className="w-5 h-5 text-indigo-500" /> Auditoría de Cambios
+                      <History className="w-5 h-5 text-indigo-500" /> Auditoría de Cambios Individuales
                     </h3>
                     <p className="text-xs text-muted-foreground mt-1">
                       Compara los datos que estás viendo en pantalla frente a tu último archivo base.
@@ -1574,7 +1830,83 @@ export default function Index() {
             </TabsContent>
 
             {/* TAB 4: COSTOS NO RECONOCIDOS */}
-            <TabsContent value="nonrec">
+            <TabsContent value="nonrec" className="space-y-6">
+              
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                {/* Gráfica de Barras: Impacto por Novedad */}
+                <div className="bg-card p-6 rounded-xl border shadow-sm">
+                  <div className="mb-6">
+                    <h3 className="text-base font-bold text-foreground">Impacto por Tipo de Novedad</h3>
+                    <p className="text-xs text-muted-foreground mt-1">Costo no reconocido valorizado en USD</p>
+                  </div>
+                  <div className="h-[280px]">
+                    {costosPorNovedad.data.length > 0 ? (
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={costosPorNovedad.data} margin={{ top: 20, right: 30, left: 0, bottom: 0 }}>
+                          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                          <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} dy={10} />
+                          <YAxis axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 11}} tickFormatter={(val) => `$${val}`} />
+                          <RechartsTooltip cursor={{fill: '#F1F5F9'}} formatter={(value: any) => formatCurrency(value)} contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }} />
+                          <Bar dataKey="value" fill="#F59E0B" radius={[4, 4, 0, 0]} maxBarSize={60} name="Costo Perdido" />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    ) : (
+                      <div className="flex items-center justify-center h-full text-sm text-muted-foreground">Sin costos no reconocidos en este periodo</div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Gráfica de Dona: Distribución Porcentual */}
+                <div className="bg-card p-6 rounded-xl border shadow-sm flex flex-col">
+                  <h3 className="text-base font-bold text-foreground mb-2">Distribución de Costo</h3>
+                  <p className="text-xs text-muted-foreground mb-4">Porcentaje de impacto por concepto</p>
+                  <div className="flex-1 min-h-[200px] relative">
+                    {costosPorNovedad.data.length > 0 ? (
+                      <>
+                        <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                          <span className="text-xl font-black text-foreground">{formatCompactCurrency(costosPorNovedad.totalCosto)}</span>
+                          <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider mt-0.5">Total</span>
+                        </div>
+                        <ResponsiveContainer width="100%" height="100%">
+                          <PieChart>
+                            <Pie 
+                              data={costosPorNovedad.data} 
+                              innerRadius={60} 
+                              outerRadius={85} 
+                              paddingAngle={2} 
+                              dataKey="value" 
+                              stroke="none"
+                            >
+                              {costosPorNovedad.data.map((entry, index) => (
+                                <Cell key={`cell-${index}`} fill={COLORS[(index + 2) % COLORS.length]} />
+                              ))}
+                            </Pie>
+                            <RechartsTooltip 
+                              formatter={(value: any, name: any, props: any) => [`${formatCurrency(value)} (${((value / costosPorNovedad.totalCosto) * 100).toFixed(1)}%)`, name]}
+                              contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
+                            />
+                          </PieChart>
+                        </ResponsiveContainer>
+                      </>
+                    ) : (
+                      <div className="flex items-center justify-center h-full text-sm text-muted-foreground">Sin datos</div>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 mt-4 max-h-[100px] overflow-y-auto pr-1">
+                    {costosPorNovedad.data.map((entry: any, idx) => (
+                      <div key={idx} className="flex items-center justify-between text-xs bg-secondary/20 p-1.5 rounded-md">
+                        <div className="flex items-center gap-1.5 overflow-hidden">
+                          <div className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: COLORS[(idx + 2) % COLORS.length] }}></div>
+                          <span className="text-muted-foreground truncate" title={entry.name}>{entry.name}</span>
+                        </div>
+                        <span className="font-bold text-foreground ml-1">{((entry.value / costosPorNovedad.totalCosto) * 100).toFixed(1)}%</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Tabla Detalle Original */}
               <div className="bg-card rounded-xl border shadow-sm overflow-hidden">
                  <div className="px-6 py-5 border-b bg-muted/20">
                     <h3 className="text-base font-bold text-foreground">Detalle de Costos No Reconocidos</h3>
