@@ -1,4 +1,4 @@
-import { useState } from "react";
+import React, { useState, useMemo, useRef, useEffect } from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { KPICards } from "@/components/dashboard/KPICards";
 import { FilterBar } from "@/components/dashboard/FilterBar";
@@ -9,9 +9,6 @@ import { NonRecognizedTab } from "@/components/dashboard/NonRecognizedTab";
 import { mockPeople, mockFinancialRecords } from "@/data/mockData";
 import { computeKPIs } from "@/lib/calculations";
 import { FilterState } from "@/types/dashboard";
-import { BarChart3, Users, TrendingUp, Clock, AlertTriangle } from "lucide-react";
-import React, { useState, useMemo, useRef, useEffect } from "react";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { 
   BarChart3, Users, TrendingUp, Clock, AlertTriangle, 
   DollarSign, TrendingDown, ArrowUpRight, ArrowDownRight, 
