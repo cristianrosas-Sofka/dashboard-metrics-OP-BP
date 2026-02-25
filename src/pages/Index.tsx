@@ -849,7 +849,18 @@ export default function Index() {
     return !facturablesPrevListNames.has(c.nombre);
   });
 
-  const proyectadosList = Array.from(new Map(currentData.filter(isProyectado).map(item => [item.nombre, item])).values());
+  // Filtro de próximos a ingresar, exigiendo que tengan contenido en la columna observación
+  const proyectadosList = Array.from(
+    new Map(
+      currentData
+        .filter(item => {
+          const esProy = isProyectado(item);
+          const tieneObs = item.observacion && String(item.observacion).trim() !== '' && String(item.observacion).trim().toLowerCase() !== 'n/a' && String(item.observacion).trim() !== '-';
+          return esProy && tieneObs;
+        })
+        .map(item => [item.nombre, item])
+    ).values()
+  );
 
   const costosNoReconocidosConsolidados = useMemo(() => {
     const map = new Map();
@@ -1538,12 +1549,19 @@ export default function Index() {
                       <tbody className="divide-y">
                         {proyectadosList.map((p, i) => (
                           <tr key={i} className="hover:bg-muted/30">
-                            <td className="px-6 py-3 font-semibold text-foreground">{p.nombre || 'TBD'}</td>
+                            <td className="px-6 py-3 font-semibold text-foreground">
+                              {p.nombre || 'TBD'}
+                              {p.observacion && (
+                                <p className="text-[10px] text-muted-foreground font-normal mt-0.5 truncate max-w-[250px]" title={p.observacion}>
+                                  Obs: {p.observacion}
+                                </p>
+                              )}
+                            </td>
                             <td className="px-6 py-3 text-muted-foreground text-xs">{p.rol}</td>
                             <td className="px-6 py-3 text-right"><span className="px-2 py-1 bg-secondary rounded text-xs text-amber-600 font-medium">Proyectado</span></td>
                           </tr>
                         ))}
-                        {proyectadosList.length === 0 && <tr><td colSpan={3} className="px-6 py-4 text-center text-muted-foreground">No hay proyecciones registradas.</td></tr>}
+                        {proyectadosList.length === 0 && <tr><td colSpan={3} className="px-6 py-4 text-center text-muted-foreground">No hay proyecciones registradas para este periodo.</td></tr>}
                       </tbody>
                     </table>
                   </div>
