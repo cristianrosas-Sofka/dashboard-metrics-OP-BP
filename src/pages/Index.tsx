@@ -117,19 +117,29 @@ const KpiCard = ({ title, value, icon: Icon, trend, trendText, trendType, accent
 interface DonutChartProps {
   data: { name: string; value: number }[];
   colorOffset?: number;
+  /** Texto principal del centro. Si no se pasa, muestra la suma de values */
+  centerValue?: string;
+  /** Subtítulo debajo del valor central */
   label?: string;
+  /** Formateador para los valores de la leyenda inferior */
+  valueFormatter?: (v: number) => string;
 }
 
-const DonutChart = ({ data, colorOffset = 0, label }: DonutChartProps) => {
+const DonutChart = ({ data, colorOffset = 0, centerValue, label, valueFormatter }: DonutChartProps) => {
   const total = data.reduce((s, d) => s + d.value, 0);
+  const displayCenter = centerValue ?? String(total);
+  const formatLegend  = valueFormatter ?? ((v: number) => String(v));
+
   return (
     <div className="flex flex-col h-full">
       <div className="flex-1 min-h-[180px] relative">
         {data.length > 0 ? (
           <>
-            <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none z-10">
-              <span className="text-2xl font-bold text-foreground">{total}</span>
-              {label && <span className="text-[10px] text-muted-foreground font-medium mt-0.5">{label}</span>}
+            <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none z-10 px-2">
+              <span className="text-xl font-black text-foreground leading-tight text-center break-words max-w-[90px]">
+                {displayCenter}
+              </span>
+              {label && <span className="text-[10px] text-muted-foreground font-medium mt-0.5 uppercase tracking-wider">{label}</span>}
             </div>
             <ResponsiveContainer width="100%" height="100%">
               <PieChart>
@@ -138,7 +148,10 @@ const DonutChart = ({ data, colorOffset = 0, label }: DonutChartProps) => {
                     <Cell key={i} fill={COLORS[(i + colorOffset) % COLORS.length]} />
                   ))}
                 </Pie>
-                <RechartsTooltip contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0' }} />
+                <RechartsTooltip
+                  contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0' }}
+                  formatter={(v: any) => [formatLegend(v)]}
+                />
               </PieChart>
             </ResponsiveContainer>
           </>
@@ -154,7 +167,7 @@ const DonutChart = ({ data, colorOffset = 0, label }: DonutChartProps) => {
                 <span className="w-2 h-2 rounded-full shrink-0" style={{ background: COLORS[(i + colorOffset) % COLORS.length] }} />
                 <span className="text-muted-foreground truncate" title={entry.name}>{entry.name}</span>
               </div>
-              <span className="font-bold text-foreground ml-1">{entry.value}</span>
+              <span className="font-bold text-foreground ml-1">{formatLegend(entry.value)}</span>
             </div>
           ))}
         </div>
@@ -1126,7 +1139,9 @@ export default function Index() {
                         <DonutChart
                           data={dashboard.costosPorNovedad.data}
                           colorOffset={2}
+                          centerValue={formatCompactCurrency(dashboard.costosPorNovedad.totalCosto)}
                           label="Total"
+                          valueFormatter={formatCompactCurrency}
                         />
                       </div>
                     </div>
@@ -1347,7 +1362,9 @@ export default function Index() {
                           <DonutChart
                             data={pl.opexPie}
                             colorOffset={4}
-                            label={formatCompactCurrency(pl.indirects)}
+                            centerValue={formatCompactCurrency(pl.indirects)}
+                            label="Total OPEX"
+                            valueFormatter={formatCompactCurrency}
                           />
                         </div>
                       </div>
