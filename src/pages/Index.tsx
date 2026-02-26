@@ -850,17 +850,125 @@ export default function Index() {
                         <h3 className="text-base font-bold text-foreground mb-1">Margen por Rol</h3>
                         <p className="text-xs text-muted-foreground mb-6">Promedio GM directo por perfil</p>
                         <div className="h-[280px]">
-                          <ResponsiveContainer width="100%" height="100%">
-                            <BarChart data={dashboard.margenPorRol} layout="vertical" margin={{ top: 5, right: 20, bottom: 5, left: 10 }}>
-                              <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#E2E8F0" />
-                              <XAxis type="number" axisLine={false} tickLine={false} tick={{ fill: '#94A3B8', fontSize: 11 }} tickFormatter={v => `${v}%`} />
-                              <YAxis type="category" dataKey="name" axisLine={false} tickLine={false} tick={{ fill: '#64748B', fontSize: 11 }} width={100} />
-                              <RechartsTooltip contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0' }} formatter={(v: any) => [`${v}%`, 'Margen']} />
-                              <Bar dataKey="Margen" fill="#3B82F6" radius={[0, 4, 4, 0]} maxBarSize={22} />
-                            </BarChart>
-                          </ResponsiveContainer>
+                          {dashboard.margenPorRol.length > 0 ? (
+                            <ResponsiveContainer width="100%" height="100%">
+                              <BarChart data={dashboard.margenPorRol} layout="vertical" margin={{ top: 0, right: 30, left: 40, bottom: 0 }}>
+                                <CartesianGrid strokeDasharray="3 3" horizontal={true} vertical={false} stroke="#E2E8F0" />
+                                <XAxis type="number" axisLine={false} tickLine={false} tick={{ fill: '#64748B', fontSize: 11 }} />
+                                <YAxis type="category" dataKey="name" axisLine={false} tickLine={false} tick={{ fill: '#64748B', fontSize: 11 }} width={90} />
+                                <RechartsTooltip cursor={{ fill: '#F1F5F9' }} contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0', padding: '12px', fontWeight: 600 }} />
+                                <Bar dataKey="Margen" fill="#3B82F6" radius={[0, 4, 4, 0]} maxBarSize={24} name="Margen Promedio (%)" />
+                              </BarChart>
+                            </ResponsiveContainer>
+                          ) : (
+                            <div className="flex items-center justify-center h-full text-sm text-muted-foreground">Sin datos de margen</div>
+                          )}
                         </div>
                       </div>
+                    </div>
+
+                    {/* Top Performers y Requieren Atención */}
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+
+                      {/* Top Performers */}
+                      <div className="bg-card rounded-xl border shadow-sm overflow-hidden flex flex-col">
+                        <div className="px-6 py-4 border-b flex items-center justify-between bg-emerald-50/30">
+                          <h3 className="text-sm font-bold flex items-center gap-2 text-emerald-700">
+                            <TrendingUp className="w-4 h-4" /> Top Performers (Mejores Márgenes)
+                          </h3>
+                        </div>
+                        <div className="overflow-auto max-h-[300px]">
+                          <table className="w-full text-sm text-left">
+                            <thead className="bg-muted/50 text-muted-foreground text-xs uppercase tracking-wider sticky top-0">
+                              <tr>
+                                <th className="px-6 py-3 font-semibold">Profesional</th>
+                                <th className="px-6 py-3 font-semibold text-right">Margen Directo</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y">
+                              {dashboard.top10Margenes.map((p: any, i: number) => (
+                                <tr key={i} className="hover:bg-muted/30 transition-colors">
+                                  <td className="px-6 py-3">
+                                    <div className="flex items-center gap-3">
+                                      <div className="w-8 h-8 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold text-xs shrink-0">
+                                        {p.nombre ? p.nombre.split(' ').map((n: string) => n[0]).join('').substring(0, 2).toUpperCase() : 'NA'}
+                                      </div>
+                                      <div className="min-w-0">
+                                        <p className="font-bold text-foreground truncate" title={p.nombre}>{p.nombre}</p>
+                                        <p className="text-xs text-muted-foreground truncate">{p.rol}</p>
+                                      </div>
+                                    </div>
+                                  </td>
+                                  <td className="px-6 py-3 text-right">
+                                    <span className="px-2.5 py-1 rounded-md text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-100">
+                                      {p.margen}%
+                                    </span>
+                                  </td>
+                                </tr>
+                              ))}
+                              {dashboard.top10Margenes.length === 0 && (
+                                <tr><td colSpan={2} className="px-6 py-8 text-center text-sm text-muted-foreground">No hay perfiles para mostrar.</td></tr>
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+
+                      {/* Requieren Atención */}
+                      <div className="bg-card rounded-xl border shadow-sm overflow-hidden flex flex-col">
+                        <div className="px-6 py-4 border-b flex items-center justify-between bg-rose-50/30 gap-4">
+                          <h3 className="text-sm font-bold flex items-center gap-2 text-rose-700 whitespace-nowrap">
+                            <TrendingDown className="w-4 h-4" /> Requieren Atención (Peores Márgenes)
+                          </h3>
+                          <select
+                            className="text-xs bg-white border border-rose-200 text-rose-700 rounded-lg px-2 py-1 outline-none font-semibold cursor-pointer shadow-sm focus:ring-2 focus:ring-rose-500/20 max-w-[130px] sm:max-w-none"
+                            value={worstMarginFilter}
+                            onChange={e => setWorstMarginFilter(e.target.value as WorsMarginFilter)}
+                          >
+                            <option value="top5">Top 5 (Por defecto)</option>
+                            <option value="lt30">Menores a 30%</option>
+                            <option value="30to40">De 30% a 40%</option>
+                            <option value="40to50">De 40% a 50%</option>
+                            <option value="gt50">Mayor a 50%</option>
+                          </select>
+                        </div>
+                        <div className="overflow-auto max-h-[300px]">
+                          <table className="w-full text-sm text-left">
+                            <thead className="bg-muted/50 text-muted-foreground text-xs uppercase tracking-wider sticky top-0">
+                              <tr>
+                                <th className="px-6 py-3 font-semibold">Profesional</th>
+                                <th className="px-6 py-3 font-semibold text-right">Margen Directo</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y">
+                              {dashboard.bottomMargenes.map((p: any, i: number) => (
+                                <tr key={i} className="hover:bg-muted/30 transition-colors">
+                                  <td className="px-6 py-3">
+                                    <div className="flex items-center gap-3">
+                                      <div className="w-8 h-8 rounded-full bg-rose-100 text-rose-700 flex items-center justify-center font-bold text-xs shrink-0">
+                                        {p.nombre ? p.nombre.split(' ').map((n: string) => n[0]).join('').substring(0, 2).toUpperCase() : 'NA'}
+                                      </div>
+                                      <div className="min-w-0">
+                                        <p className="font-bold text-foreground truncate" title={p.nombre}>{p.nombre}</p>
+                                        <p className="text-xs text-muted-foreground truncate">{p.rol}</p>
+                                      </div>
+                                    </div>
+                                  </td>
+                                  <td className="px-6 py-3 text-right">
+                                    <span className="px-2.5 py-1 rounded-md text-xs font-bold bg-rose-50 text-rose-700 border border-rose-100">
+                                      {p.margen}%
+                                    </span>
+                                  </td>
+                                </tr>
+                              ))}
+                              {dashboard.bottomMargenes.length === 0 && (
+                                <tr><td colSpan={2} className="px-6 py-10 text-center text-sm text-muted-foreground">¡Genial! No hay perfiles en este rango de margen.</td></tr>
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+
                     </div>
                   </TabsContent>
 
