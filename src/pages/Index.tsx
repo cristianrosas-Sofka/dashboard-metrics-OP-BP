@@ -469,7 +469,7 @@ export default function Index() {
                 <img src="/logo.jpg" alt="Logo" className="w-full h-full object-contain"
                   onError={e => { (e.currentTarget as HTMLImageElement).src = 'https://placehold.co/40x40/3b82f6/white?text=M'; }} />
               </div>
-              <span className="font-bold text-foreground hidden sm:block">Metrics Dashboard</span>
+              <span className="font-bold text-foreground hidden sm:block">Dashboard / Métricas</span>
             </div>
 
             {/* ── Switch pill central ─────────────────────── */}
